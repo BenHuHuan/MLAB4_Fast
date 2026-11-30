@@ -667,3 +667,322 @@ def test_adam_checkpoint_roundtrip_cpu_cuda_and_orig_mod(tmp_path: Path) -> None
   ppo_cpu.storage.compute_returns(torch.zeros(8, 1), 0.99, 0.95)  # type: ignore[union-attr]
   st_cpu = ppo_cpu.update()
   assert np.isfinite(st_cpu["loss/value"])
+
+
+# ---- Review Regression Tests (Mixed-Dtype/Broadcast RMSNorm, Zero-Weight Shards, DDP+FP16, Fallback CPU/Sidecar) ----
+
+
+def test_fused_add_rms_norm_mixed_dtypes_broadcast_and_none_grad() -> None:
+  """Verify mixed-dtype promotion, broadcast residual safety (no OOB), and unused-out backward."""
+  from mjlab.tasks.scalebfm.rl.triton_rmsnorm import fused_add_rms_norm
+
+  devices = [torch.device("cpu")]
+  if torch.cuda.is_available():
+    devices.append(torch.device("cuda"))
+
+  for dev in devices:
+    dtype_pairs = [(torch.float32, torch.float32)]
+    if dev.type == "cuda":
+      dtype_pairs.extend(
+        [
+          (torch.float32, torch.float16),
+          (torch.float16, torch.float32),
+          (torch.bfloat16, torch.float32),
+        ]
+      )
+    for dx, dr in dtype_pairs:
+      torch.manual_seed(11)
+      x = torch.randn(16, 6, 128, device=dev, dtype=dx, requires_grad=True)
+      r = torch.randn(16, 6, 128, device=dev, dtype=dr, requires_grad=True)
+      w = torch.randn(128, device=dev, dtype=torch.float32, requires_grad=True)
+
+      x_ref = x.detach().clone().requires_grad_(True)
+      r_ref = r.detach().clone().requires_grad_(True)
+      w_ref = w.detach().clone().requires_grad_(True)
+      ref_nx = x_ref + r_ref
+      ref_out = F.rms_norm(ref_nx, (128,), w_ref.to(ref_nx.dtype), 1e-8)
+
+      out, nx = fused_add_rms_norm(x, r, w, 1e-8)
+      assert nx.dtype == ref_nx.dtype, f"nx dtype {nx.dtype} != {ref_nx.dtype}"
+      assert out.dtype == ref_out.dtype, f"out dtype {out.dtype} != {ref_out.dtype}"
+      assert (nx.float() - ref_nx.float()).abs().max().item() < 1e-5
+      assert (out.float() - ref_out.float()).abs().max().item() < 1e-4
+
+      g_out = torch.randn_like(out)
+      g_nx = torch.randn_like(nx)
+      (out * g_out + nx * g_nx).float().sum().backward()
+      (ref_out * g_out + ref_nx * g_nx).float().sum().backward()
+      assert x.grad is not None and x.grad.dtype == x.dtype
+      assert r.grad is not None and r.grad.dtype == r.dtype
+      assert (x.grad.float() - x_ref.grad.float()).abs().max().item() < 1e-3  # type: ignore[union-attr]
+      assert (r.grad.float() - r_ref.grad.float()).abs().max().item() < 1e-3  # type: ignore[union-attr]
+      assert (w.grad.float() - w_ref.grad.float()).abs().max().item() < 1e-3  # type: ignore[union-attr]
+
+    # Unused primary output (dout is None path)
+    x_n = torch.randn(8, 6, 128, device=dev, dtype=torch.float32, requires_grad=True)
+    r_n = torch.randn(8, 6, 128, device=dev, dtype=torch.float32, requires_grad=True)
+    w_n = torch.ones(128, device=dev, dtype=torch.float32, requires_grad=True)
+    _, nx_n = fused_add_rms_norm(x_n, r_n, w_n, 1e-8)
+    nx_n.sum().backward()
+    assert x_n.grad is not None and torch.allclose(x_n.grad, torch.ones_like(x_n))
+    assert r_n.grad is not None and torch.allclose(r_n.grad, torch.ones_like(r_n))
+
+    # Broadcastable residual must fall back safely without OOB GPU reads or NaN!
+    x_b = torch.randn(16, 6, 128, device=dev, dtype=torch.float32)
+    r_b = torch.randn(1, 6, 128, device=dev, dtype=torch.float32)
+    w_b = torch.ones(128, device=dev, dtype=torch.float32)
+    out_b, nx_b = fused_add_rms_norm(x_b, r_b, w_b, 1e-8)
+    ref_nx_b = x_b + r_b
+    ref_out_b = F.rms_norm(ref_nx_b, (128,), w_b, 1e-8)
+    assert torch.isfinite(out_b).all() and torch.isfinite(nx_b).all()
+    assert (nx_b - ref_nx_b).abs().max().item() < 1e-6
+    assert (out_b - ref_out_b).abs().max().item() < 1e-5
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_gpu_motion_bank_cache_zero_weight_chunks_no_crash(tmp_path: Path) -> None:
+  """Verify _select_shard_clips handles zero-weight chunks cleanly without ValueError."""
+  from mjlab.tasks.scalebfm.data.memmap_bank import (
+    GpuMotionBankCache,
+    MotionMemmapBank,
+  )
+
+  bank_dir = _make_synthetic_memmap_bank(
+    tmp_path / "zero_w_bank", num_motions=40, clip_len=32
+  )
+  bank = MotionMemmapBank(bank_dir)
+  small_cap = int(bank.total_bytes * 0.45)
+  cache = GpuMotionBankCache(
+    bank, "cuda", max_vram_bytes=small_cap, seed=9, chunk_clips=4
+  )
+  assert not cache.is_full_bank
+
+  probs = torch.ones(bank.num_motions, dtype=torch.float32)
+  probs[:20] = 0.0
+  gids, local_offs, local_tots, total_f = cache._select_shard_clips(probs)
+  assert len(gids) > 0
+  assert total_f > 0
+  assert (gids >= 20).all(), (
+    "Zero-weight clips must not be sampled when positive clips exist"
+  )
+  assert len(local_offs) == len(gids) == len(local_tots)
+
+
+def test_async_checkpoint_worker_fallback_saves_cpu_tensors_and_notifies_sidecar(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+  """Verify /dev/shm fallback normalizes CUDA tensors to CPU and notifies sidecar queue."""
+  import multiprocessing as mp
+
+  from mjlab.utils import async_io
+
+  monkeypatch.setattr(async_io, "_get_shm_free_bytes", lambda _p="/dev/shm": 64 * 1024)
+  sidecar_q = mp.get_context("spawn").Queue()
+  worker = async_io.AsyncCheckpointWorker(
+    initial_shm_bytes=1024 * 1024,
+    min_shm_headroom_ratio=2.5,
+    sidecar_notify_queue=sidecar_q,
+  )
+  try:
+    dev = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    ckpt_path = tmp_path / "fallback_cpu.pt"
+    payload = {"iter": 7, "model_state_dict": {"w": torch.randn(32, 32, device=dev)}}
+    worker.submit_save(payload, ckpt_path)
+    assert worker.total_sync_fallback_saves == 1
+    # Load WITHOUT map_location: must already be on CPU!
+    loaded = torch.load(ckpt_path, weights_only=False)
+    assert loaded["model_state_dict"]["w"].device.type == "cpu"
+    assert sidecar_q.get(timeout=5.0) == (str(ckpt_path), 7)
+  finally:
+    worker.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_zero_sync_bfm_ppo_ddp_fp16_scaler_allreduce_before_unscale() -> None:
+  """Verify fp16 GradScaler unscale_() runs AFTER _allreduce_grads so peer-rank Inf skips cleanly."""
+  from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
+    ZeroSyncBfmPPO,
+    ZeroSyncBfmPpoCfg,
+  )
+
+  dev = torch.device("cuda")
+  obs = _make_dummy_obs(32, dev)
+  pol = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2
+  )
+  ppo = ZeroSyncBfmPPO(
+    pol,
+    ZeroSyncBfmPpoCfg(
+      precision="fp16",
+      use_compile=False,
+      use_dual_stream=False,
+      num_learning_epochs=1,
+      num_mini_batches=1,
+    ),
+    dev,
+  )
+  ppo.init_storage(32, 2, obs, 29)
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(  # type: ignore[union-attr]
+      obs,
+      act,
+      torch.ones(32, device=dev),
+      torch.zeros(32, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(32, 1, device=dev), 0.99, 0.95)  # type: ignore[union-attr]
+
+  # Simulate peer rank injecting Inf during _allreduce_grads (local rank grads were finite!).
+  def _inject_peer_inf(params: list[torch.nn.Parameter]) -> None:
+    for param in params:
+      if param.grad is not None:
+        param.grad.fill_(float("inf"))
+        break
+
+  ppo._allreduce_grads = _inject_peer_inf  # type: ignore[method-assign]
+  w_before = [p.data.clone() for p in ppo._actor_params]
+  scale_before = ppo.actor_scaler.get_scale()
+  stats = ppo.update()
+  assert stats["train/nonfinite_actor_steps"] >= 1.0
+  # Weights must be bit-identically preserved (no NaN corruption!) and scale reduced.
+  for wb, pa in zip(w_before, ppo._actor_params, strict=True):
+    assert torch.equal(wb, pa.data), "Actor weight corrupted by peer-rank Inf!"
+  assert ppo.actor_scaler.get_scale() < scale_before
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_zero_sync_bfm_ppo_act_inference_precision_and_scaler_roundtrip() -> None:
+  """Verify alg.act_inference reuses fp16 compiled graphs (0 extra compiles) + scaler ckpt roundtrip."""
+  from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
+    ZeroSyncBfmPPO,
+    ZeroSyncBfmPpoCfg,
+  )
+
+  dev = torch.device("cuda")
+  obs = _make_dummy_obs(32, dev)
+  pol = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2
+  )
+  ppo = ZeroSyncBfmPPO(
+    pol,
+    ZeroSyncBfmPpoCfg(
+      precision="fp16",
+      use_compile=True,
+      num_learning_epochs=1,
+      num_mini_batches=2,
+    ),
+    dev,
+  )
+  _ = ppo.act(obs)
+  graphs_before = int(torch._dynamo.utils.counters["stats"]["unique_graphs"])
+  out_eval = ppo.act_inference(obs)
+  graphs_after = int(torch._dynamo.utils.counters["stats"]["unique_graphs"])
+  assert torch.isfinite(out_eval).all()
+  assert graphs_after == graphs_before, (
+    f"act_inference caused {graphs_after - graphs_before} extra torch.compile graphs"
+  )
+
+  # GradScaler state_dict roundtrip
+  ppo.init_storage(32, 2, obs, 29)
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(  # type: ignore[union-attr]
+      obs,
+      act,
+      torch.ones(32, device=dev),
+      torch.zeros(32, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(32, 1, device=dev), 0.99, 0.95)  # type: ignore[union-attr]
+  ppo.update()
+  ppo.actor_scaler.update(4096.0)
+  a_sc, c_sc = ppo.export_scaler_state_dicts()
+  assert a_sc is not None and c_sc is not None
+
+  pol2 = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2
+  )
+  ppo2 = ZeroSyncBfmPPO(
+    pol2, ZeroSyncBfmPpoCfg(precision="fp16", use_compile=False), dev
+  )
+  ppo2.load_scaler_state_dicts(a_sc, c_sc)
+  assert ppo2.actor_scaler.get_scale() == 4096.0
+
+
+def _gloo_ddp_worker(rank: int, world_size: int, port: int) -> None:
+  import os
+
+  import torch.distributed as dist
+
+  from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
+    ZeroSyncBfmPPO,
+    ZeroSyncBfmPpoCfg,
+  )
+
+  os.environ["MASTER_ADDR"] = "127.0.0.1"
+  os.environ["MASTER_PORT"] = str(port)
+  dist.init_process_group("gloo", rank=rank, world_size=world_size)
+  try:
+    torch.manual_seed(100 + rank)
+    obs = _make_dummy_obs(8, torch.device("cpu"))
+    pol = ActorCriticHumanoidTransformer(
+      obs, 29, embedding_dim=64, num_heads=2, ff_dim=64, num_layers=1
+    )
+    ppo = ZeroSyncBfmPPO(
+      pol,
+      ZeroSyncBfmPpoCfg(
+        precision="fp32",
+        use_compile=False,
+        num_learning_epochs=1,
+        num_mini_batches=2,
+      ),
+      "cpu",
+    )
+    ppo.init_storage(8, 2, obs, 29)
+    w_before = sum(param.data.double().sum().item() for param in pol.parameters())
+    for _ in range(2):
+      act, val, lp, mu, sig = ppo.act(obs)
+      ppo.storage.add_transitions(  # type: ignore[union-attr]
+        obs,
+        act,
+        torch.randn(8),
+        torch.zeros(8, dtype=torch.uint8),
+        val,
+        lp,
+        mu,
+        sig,
+      )
+    ppo.storage.compute_returns(ppo.evaluate(obs), 0.99, 0.95)  # type: ignore[union-attr]
+    stats = ppo.update()
+    w_after = sum(param.data.double().sum().item() for param in pol.parameters())
+    vec = torch.tensor(
+      [w_before, w_after, stats["loss/value"], stats["train/actor_lr"]],
+      dtype=torch.float64,
+    )
+    gathered = [torch.zeros_like(vec) for _ in range(world_size)]
+    dist.all_gather(gathered, vec)
+    assert (gathered[0] - gathered[1]).abs().max().item() < 1e-6
+  finally:
+    dist.destroy_process_group()
+
+
+def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity() -> None:
+  """Verify real 2-rank torch.distributed Gloo DDP weight broadcast, grad & metric sync."""
+  import socket
+
+  import torch.multiprocessing as mp
+
+  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+    s.bind(("127.0.0.1", 0))
+    port = int(s.getsockname()[1])
+  mp.spawn(_gloo_ddp_worker, args=(2, port), nprocs=2, join=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 from typing import Any
@@ -62,6 +63,10 @@ class ScaleBfmRunner:
     self.is_distributed = bool(dist.is_available() and dist.is_initialized())
     self.world_size = int(dist.get_world_size()) if self.is_distributed else 1
     self.rank = int(dist.get_rank()) if self.is_distributed else 0
+    self.local_rank = int(os.environ.get("LOCAL_RANK", str(self.rank)))
+    self.local_world_size = int(
+      os.environ.get("LOCAL_WORLD_SIZE", str(self.world_size))
+    )
     self.is_main_rank = self.rank == 0
 
     self.log_dir = Path(log_dir)
@@ -138,8 +143,8 @@ class ScaleBfmRunner:
         plan = partition_server_cpus(
           world_size=self.world_size,
           rank=self.rank,
-          local_rank=self.rank,
-          local_world_size=self.world_size,
+          local_rank=self.local_rank,
+          local_world_size=self.local_world_size,
           device=self.device,
         )
         apply_cpu_execution_plan(plan, primary_driver_only=True)
@@ -184,7 +189,7 @@ class ScaleBfmRunner:
 
   def _build_ckpt_dict(self) -> dict[str, Any]:
     actor_opt_sd, critic_opt_sd = self.alg.export_optimizer_state_dicts()
-    return {
+    ckpt: dict[str, Any] = {
       "iter": self.current_iter,
       "model_state_dict": _strip_orig_mod_keys(self.policy.state_dict()),
       "actor_optimizer": actor_opt_sd,
@@ -193,6 +198,12 @@ class ScaleBfmRunner:
       "critic_lr": self.alg.critic_lr,
       "precision": self.alg.precision,
     }
+    a_sc, c_sc = self.alg.export_scaler_state_dicts()
+    if a_sc is not None:
+      ckpt["actor_scaler"] = a_sc
+    if c_sc is not None:
+      ckpt["critic_scaler"] = c_sc
+    return ckpt
 
   def save(self, path: Path, *, blocking: bool = False) -> None:
     if not self.is_main_rank:
@@ -213,9 +224,19 @@ class ScaleBfmRunner:
       actor_lr=ckpt.get("actor_lr"),
       critic_lr=ckpt.get("critic_lr"),
     )
+    self.alg.load_scaler_state_dicts(
+      ckpt.get("actor_scaler"),
+      ckpt.get("critic_scaler"),
+    )
     self.current_iter = int(ckpt.get("iter", 0))
 
   def close(self) -> None:
+    try:
+      cmd: BfmMotionCommand = self.env.command_manager.get_term("motion")  # type: ignore[assignment]
+      if getattr(cmd, "_train_gpu_cache", None) is not None:
+        cmd._train_gpu_cache.wait_prefetch()  # type: ignore[union-attr]
+    except Exception:
+      pass
     if self._async_ckpt is not None:
       try:
         self._async_ckpt.flush()
@@ -241,10 +262,13 @@ class ScaleBfmRunner:
         mode_idx = cmd.mode_names.index(mode_name)
         cmd.set_eval_mode(True, use_test_set=True, fixed_mode_index=mode_idx)
         obs, _ = self.env.reset()
+        mega_graph = getattr(self.env, "_mega_step_graph", None)
+        if mega_graph is not None:
+          mega_graph.begin_iteration(max_steps)
         err_g_acc = torch.zeros((), device=self.device, dtype=torch.float64)
         err_rel_acc = torch.zeros((), device=self.device, dtype=torch.float64)
         for _ in range(max_steps):
-          actions = self.policy.act_inference(obs)
+          actions = self.alg.act_inference(obs)
           obs, _, _, _, _ = self.env.step(actions)
           err_g_acc += torch.nanmean(cmd.metrics["error_body_pos_g"]).to(torch.float64)
           err_rel_acc += torch.nanmean(cmd.metrics["error_body_pos_relative"]).to(

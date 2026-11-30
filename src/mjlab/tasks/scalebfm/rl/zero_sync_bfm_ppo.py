@@ -98,30 +98,12 @@ def _precision_context(
   if device.type != "cuda":
     yield
     return
-  prev_tf32_mm = bool(torch.backends.cuda.matmul.allow_tf32)
-  prev_tf32_cudnn = bool(torch.backends.cudnn.allow_tf32)
-  prev_prec = torch.get_float32_matmul_precision()
-  try:
-    if precision == "fp32":
-      torch.backends.cuda.matmul.allow_tf32 = False
-      torch.backends.cudnn.allow_tf32 = False
-      torch.set_float32_matmul_precision("highest")
+  if precision in ("fp32", "tf32"):
+    with _tf32_scope(precision, device):
       yield
-    elif precision == "tf32":
-      torch.backends.cuda.matmul.allow_tf32 = True
-      torch.backends.cudnn.allow_tf32 = True
-      torch.set_float32_matmul_precision("high")
+  else:
+    with _amp_autocast(precision, device):
       yield
-    elif precision == "fp16":
-      with torch.amp.autocast("cuda", dtype=torch.float16, enabled=True):
-        yield
-    else:  # bf16
-      with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=True):
-        yield
-  finally:
-    torch.backends.cuda.matmul.allow_tf32 = prev_tf32_mm
-    torch.backends.cudnn.allow_tf32 = prev_tf32_cudnn
-    torch.set_float32_matmul_precision(prev_prec)
 
 
 class DictRolloutStorage:
@@ -457,6 +439,30 @@ class ZeroSyncBfmPPO:
       self.policy.action_std.float().clone(),
     )
 
+  def export_scaler_state_dicts(
+    self,
+  ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Export GradScaler state dicts when fp16 scaling is active."""
+    if not self.actor_scaler.is_enabled():
+      return None, None
+    return self.actor_scaler.state_dict(), self.critic_scaler.state_dict()
+
+  def load_scaler_state_dicts(
+    self,
+    actor_scaler_sd: dict[str, Any] | None,
+    critic_scaler_sd: dict[str, Any] | None,
+  ) -> None:
+    """Restore optional GradScaler state dicts when fp16 scaling is active."""
+    if actor_scaler_sd and self.actor_scaler.is_enabled():
+      self.actor_scaler.load_state_dict(actor_scaler_sd)
+    if critic_scaler_sd and self.critic_scaler.is_enabled():
+      self.critic_scaler.load_state_dict(critic_scaler_sd)
+
+  @torch.no_grad()
+  def act_inference(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
+    with _precision_context(self.precision, self.device):
+      return self.policy.act_inference(obs)
+
   @torch.no_grad()
   def evaluate(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
     with _precision_context(self.precision, self.device):
@@ -511,8 +517,9 @@ class ZeroSyncBfmPPO:
     self.actor_optimizer.zero_grad(set_to_none=True)
     if self.actor_scaler.is_enabled():
       self.actor_scaler.scale(actor_loss).backward()
-      self.actor_scaler.unscale_(self.actor_optimizer)
+      # All-reduce BEFORE unscale_() so every DDP rank observes identical found_inf & scale!
       self._allreduce_grads(self._actor_params)
+      self.actor_scaler.unscale_(self.actor_optimizer)
       grad_norm = nn.utils.clip_grad_norm_(self._actor_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
       self.actor_scaler.step(self.actor_optimizer)
@@ -560,8 +567,9 @@ class ZeroSyncBfmPPO:
     self.critic_optimizer.zero_grad(set_to_none=True)
     if self.critic_scaler.is_enabled():
       self.critic_scaler.scale(critic_loss).backward()
-      self.critic_scaler.unscale_(self.critic_optimizer)
+      # All-reduce BEFORE unscale_() so every DDP rank observes identical found_inf & scale!
       self._allreduce_grads(self._critic_params)
+      self.critic_scaler.unscale_(self.critic_optimizer)
       grad_norm = nn.utils.clip_grad_norm_(self._critic_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
       self.critic_scaler.step(self.critic_optimizer)

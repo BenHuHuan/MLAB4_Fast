@@ -41,8 +41,26 @@ def _get_num_sms(device: torch.device) -> int:
   return sm
 
 
-def can_use_triton_add_rms_norm(x: torch.Tensor) -> bool:
-  return HAS_TRITON and x.is_cuda and x.shape[-1] <= 4096 and x.numel() > 0
+def can_use_triton_add_rms_norm(
+  x: torch.Tensor,
+  residual: torch.Tensor | None = None,
+  weight: torch.Tensor | None = None,
+) -> bool:
+  if not (
+    HAS_TRITON
+    and x.is_cuda
+    and x.ndim >= 1
+    and 0 < x.shape[-1] <= 4096
+    and x.numel() > 0
+  ):
+    return False
+  if residual is not None and not (residual.is_cuda and residual.shape == x.shape):
+    return False
+  if weight is not None and not (
+    weight.is_cuda and weight.ndim == 1 and weight.shape[0] == x.shape[-1]
+  ):
+    return False
+  return True
 
 
 if HAS_TRITON:
@@ -71,7 +89,7 @@ if HAS_TRITON:
       off = row * D + cols
       x_val = tl.load(X + off, mask=mask, other=0.0)
       r_val = tl.load(R + off, mask=mask, other=0.0)
-      nx_cast = (x_val.to(tl.float32) + r_val.to(tl.float32)).to(X.dtype.element_ty)
+      nx_cast = (x_val.to(tl.float32) + r_val.to(tl.float32)).to(NewX.dtype.element_ty)
       tl.store(NewX + off, nx_cast, mask=mask)
 
       nx_f32 = nx_cast.to(tl.float32)
@@ -137,8 +155,9 @@ if HAS_TRITON:
     orig_shape = x_c.shape
     D = orig_shape[-1]
     M = x_c.numel() // D
-    out = torch.empty_like(x_c)
-    new_x = torch.empty_like(x_c)
+    out_dtype = torch.promote_types(x_c.dtype, r_c.dtype)
+    out = torch.empty(orig_shape, device=x_c.device, dtype=out_dtype)
+    new_x = torch.empty(orig_shape, device=x_c.device, dtype=out_dtype)
     rstd = torch.empty((M,), device=x_c.device, dtype=torch.float32)
 
     block_d = triton.next_power_of_2(D)
@@ -169,9 +188,10 @@ if HAS_TRITON:
   ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     D = x.shape[-1]
     M = x.numel() // D
+    out_dtype = torch.promote_types(x.dtype, residual.dtype)
     return (
-      torch.empty_like(x),
-      torch.empty_like(x),
+      torch.empty(x.shape, device=x.device, dtype=out_dtype),
+      torch.empty(x.shape, device=x.device, dtype=out_dtype),
       torch.empty((M,), device=x.device, dtype=torch.float32),
     )
 
@@ -229,15 +249,21 @@ if HAS_TRITON:
     )
 
   def _setup_ctx_add_rms(ctx, inputs, output):
-    _x, _residual, weight, _eps = inputs
+    x, residual, weight, _eps = inputs
     _out, new_x, rstd = output
     ctx.save_for_backward(new_x, weight, rstd)
+    ctx.x_dtype = x.dtype
+    ctx.r_dtype = residual.dtype
 
   def _bwd_add_rms(ctx, dout, dnew_x, _drstd):
     new_x, weight, rstd = ctx.saved_tensors
+    if dout is None:
+      dout = torch.zeros_like(new_x)
     dx, dw = _add_rms_norm_bwd_op(new_x, weight, rstd, dout, dnew_x)
-    # new_x = x + residual => d_x == d_residual == dx (zero redundant HBM write!).
-    return dx, dx, dw, None
+    # new_x = x + residual => d_x == d_residual == dx (zero-copy when dtypes match).
+    dx_x = dx if dx.dtype == ctx.x_dtype else dx.to(dtype=ctx.x_dtype)
+    dx_r = dx if dx.dtype == ctx.r_dtype else dx.to(dtype=ctx.r_dtype)
+    return dx_x, dx_r, dw, None
 
   _add_rms_norm_fwd_op.register_autograd(_bwd_add_rms, setup_context=_setup_ctx_add_rms)
 
@@ -249,7 +275,7 @@ def fused_add_rms_norm(
   eps: float = 1e-8,
 ) -> tuple[torch.Tensor, torch.Tensor]:
   """Compute ``(rms_norm(x + residual, weight, eps), x + residual)`` in one kernel."""
-  if can_use_triton_add_rms_norm(x):
+  if can_use_triton_add_rms_norm(x, residual, weight):
     out, new_x, _ = _add_rms_norm_fwd_op(x, residual, weight, eps)
     return out, new_x
   new_x = x + residual

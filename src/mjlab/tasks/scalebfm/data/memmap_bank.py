@@ -361,11 +361,12 @@ class GpuMotionBankCache:
         lo = c * chunk
         hi = min(lo + chunk, num_m)
         chunk_w[c] = float(probs_np[lo:hi].sum())
-      w_sum = chunk_w.sum()
-      if w_sum > 0.0 and np.isfinite(w_sum):
-        chunk_p = chunk_w / w_sum
+      pos_idx = np.flatnonzero(chunk_w > 0.0)
+      w_sum = float(chunk_w[pos_idx].sum()) if len(pos_idx) > 0 else 0.0
+      if len(pos_idx) > 0 and w_sum > 0.0 and np.isfinite(w_sum):
+        chunk_p = chunk_w[pos_idx] / w_sum
         chunk_order = self._rng.choice(
-          num_chunks, size=num_chunks, replace=False, p=chunk_p
+          pos_idx, size=len(pos_idx), replace=False, p=chunk_p
         )
       else:
         chunk_order = self._rng.permutation(num_chunks)
@@ -444,7 +445,11 @@ class GpuMotionBankCache:
     dst_f = 0
     while i < n_clips:
       j = i + 1
-      while j < n_clips and gids[j] == gids[j - 1] + 1:
+      while (
+        j < n_clips
+        and gids[j] == gids[j - 1] + 1
+        and bank_offs[gids[j]] == bank_offs[gids[j - 1]] + bank_tots[gids[j - 1]]
+      ):
         j += 1
       src_lo = int(bank_offs[gids[i]])
       src_hi = int(bank_offs[gids[j - 1]] + bank_tots[gids[j - 1]])
