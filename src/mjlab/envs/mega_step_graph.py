@@ -508,6 +508,9 @@ class EnvFullStepGraph:
         getattr(getattr(term.cfg, "ranges", None), "lin_vel_x", None),
         getattr(getattr(term.cfg, "ranges", None), "lin_vel_y", None),
         getattr(getattr(term.cfg, "ranges", None), "ang_vel_z", None),
+        term.graph_signature()
+        if callable(getattr(term, "graph_signature", None))
+        else None,
       )
       for name, term in env.command_manager._terms.items()
     )

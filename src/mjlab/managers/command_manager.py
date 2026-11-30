@@ -379,6 +379,11 @@ class CommandManager(ManagerBase):
           False,
           f"command term '{name}' ({type(term).__name__}) lacks _resample_command_masked",
         )
+      check_fn = getattr(term, "is_masked_graph_compatible", None)
+      if callable(check_fn):
+        ok, reason = check_fn()
+        if not ok:
+          return False, f"command term '{name}' ({type(term).__name__}): {reason}"
     return True, "ok"
 
   def get_command(self, name: str) -> torch.Tensor:

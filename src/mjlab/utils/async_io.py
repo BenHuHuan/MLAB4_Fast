@@ -30,6 +30,7 @@ import importlib
 import inspect
 import io
 import json
+import math
 import multiprocessing as mp
 import os
 import pickle
@@ -109,6 +110,33 @@ _STR_TO_DTYPE: dict[str, torch.dtype] = {v: k for k, v in _DTYPE_TO_STR.items()}
 
 _PREWARM_LOCK = threading.Lock()
 _PREWARMED_WORKER: AsyncCheckpointWorker | None = None
+
+
+def _get_shm_free_bytes(shm_path: str = "/dev/shm") -> int | None:
+  """Return available bytes on ``/dev/shm`` (or ``None`` on platforms without it)."""
+  if not hasattr(os, "statvfs"):
+    return None
+  try:
+    st = os.statvfs(shm_path)
+    return int(st.f_bavail) * int(st.f_frsize)
+  except OSError:
+    return None
+
+
+def _atomic_torch_save_fallback(saved_dict: dict[str, Any], path: str | Path) -> None:
+  """Atomic local-disk fallback when ``/dev/shm`` lacks headroom for large checkpoints."""
+  target = Path(path)
+  target.parent.mkdir(parents=True, exist_ok=True)
+  tmp = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+  try:
+    torch.save(saved_dict, tmp)
+    os.replace(tmp, target)
+  finally:
+    if tmp.exists():
+      try:
+        tmp.unlink()
+      except OSError:
+        pass
 
 
 def _open_existing_shm(name: str) -> shared_memory.SharedMemory:
@@ -549,6 +577,8 @@ class AsyncCheckpointWorker:
     worker_cpu_ids: tuple[int, ...] | list[int] | None = None,
     initial_shm_bytes: int = 36 * 1024 * 1024,
     sidecar_notify_queue: Any | None = None,
+    min_shm_headroom_ratio: float = 2.5,
+    shm_path: str = "/dev/shm",
   ) -> None:
     cpus = (
       tuple(int(c) for c in worker_cpu_ids)
@@ -582,8 +612,16 @@ class AsyncCheckpointWorker:
     self._shms: list[shared_memory.SharedMemory | None] = [None, None]
     self._slot_busy: list[bool] = [False, False]
     self._next_slot: int = 0
+    self._min_shm_headroom_ratio = max(1.0, float(min_shm_headroom_ratio))
+    self._shm_path = str(shm_path)
+    self._shm_fallback_warned = False
+    self.total_sync_fallback_saves = 0
     self._initial_shm_bytes = max(65536, int(initial_shm_bytes))
-    self._ensure_shm(0, self._initial_shm_bytes)
+    if self._has_shm_headroom(self._initial_shm_bytes, slot=0):
+      try:
+        self._ensure_shm(0, self._initial_shm_bytes)
+      except OSError:
+        pass
     self._pinned_slab: torch.Tensor | None = None
     self._copy_stream: torch.cuda.Stream | None = None
     self._copy_stream_device: torch.device | None = None
@@ -628,6 +666,19 @@ class AsyncCheckpointWorker:
         return
       self.worker_cpu_ids = new_cpus
       self._conn.send(("repin", new_cpus))
+
+  def _has_shm_headroom(self, required_bytes: int, *, slot: int) -> bool:
+    cur = self._shms[slot]
+    if cur is not None and cur.size >= required_bytes:
+      return True
+    free_bytes = _get_shm_free_bytes(self._shm_path)
+    if free_bytes is None:
+      return True
+    existing_allocated = sum(s.size for s in self._shms if s is not None)
+    needed_total = int(math.ceil(float(required_bytes) * self._min_shm_headroom_ratio))
+    # Account for bytes already reserved by our own ring slots.
+    effective_available = free_bytes + existing_allocated
+    return effective_available >= needed_total and free_bytes >= required_bytes
 
   def _ensure_shm(self, slot: int, required_bytes: int) -> shared_memory.SharedMemory:
     cur = self._shms[slot]
@@ -784,7 +835,30 @@ class AsyncCheckpointWorker:
       total_slot_bytes = max(64, _align64(shell_off + shell_len))
 
       slot = self._select_and_acquire_slot()
-      shm = self._ensure_shm(slot, total_slot_bytes)
+      shm: shared_memory.SharedMemory | None = None
+      if self._has_shm_headroom(total_slot_bytes, slot=slot):
+        try:
+          shm = self._ensure_shm(slot, total_slot_bytes)
+        except OSError:
+          shm = None
+      if shm is None:
+        if not self._shm_fallback_warned:
+          self._shm_fallback_warned = True
+          free_b = _get_shm_free_bytes(self._shm_path)
+          print(
+            f"[WARN] AsyncCheckpointWorker: insufficient {self._shm_path} headroom "
+            f"(free={free_b}, needed>={int(total_slot_bytes * self._min_shm_headroom_ratio)}); "
+            f"falling back to atomic local file save for {path}.",
+            flush=True,
+          )
+        _atomic_torch_save_fallback(saved_dict, path)
+        self._completed_saves.append((str(path), iter_num))
+        self.total_saves_submitted += 1
+        self.total_sync_fallback_saves += 1
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        self.last_main_thread_save_ms = elapsed_ms
+        self.save_latencies_ms.append(elapsed_ms)
+        return elapsed_ms
       buf = shm.buf
       if buf is None:
         raise RuntimeError(f"SharedMemory {shm.name!r} has closed buffer")
