@@ -5,13 +5,17 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import torch
 
 from mjlab.entity import Entity
 from mjlab.managers import CommandTerm, CommandTermCfg
-from mjlab.tasks.scalebfm.data.memmap_bank import GpuMotionBankCache, MotionMemmapBank
+from mjlab.tasks.scalebfm.data.memmap_bank import (
+  GpuMotionBankCache,
+  MotionBankStorageDtype,
+  MotionMemmapBank,
+)
 from mjlab.tasks.scalebfm.mdp.math_utils import calc_heading_quat_inv, quat_to_tan_norm
 from mjlab.utils.lab_api.math import (
   quat_apply,
@@ -31,6 +35,63 @@ _DEFAULT_UNION_FUTURE_IDX: tuple[int, ...] = (0, 1, 2, 3, 4, 8, 16, 32, -1)
 _DEFAULT_UNION_POS: dict[int, int] = {
   v: i for i, v in enumerate(_DEFAULT_UNION_FUTURE_IDX)
 }
+
+
+def _compute_union_task_obs_eager(
+  bp: torch.Tensor,
+  bq: torch.Tensor,
+  env_origins_xy: torch.Tensor,
+  robot_anchor_pos_w: torch.Tensor,
+  robot_anchor_quat_w: torch.Tensor,
+  robot_body_pos_w: torch.Tensor,
+  robot_body_quat_w: torch.Tensor,
+  q_inv_base: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+  """Pure-FP32 union future task obs math (fusable via torch.compile, zero bp.clone())."""
+  num_envs, nf, nb, _ = bp.shape
+  origin_xyz = torch.nn.functional.pad(env_origins_xy, (0, 1))[:, None, None, :]
+  bp_w = bp + origin_xyz
+  q_inv = q_inv_base[:, None, None, :].expand(num_envs, nf, nb, 4)
+
+  target_pos = quat_apply(q_inv, bp_w - robot_anchor_pos_w[:, None, None, :]).reshape(
+    num_envs, nf, nb * 3
+  )
+  target_pos_rel = quat_apply(q_inv, bp_w - robot_body_pos_w[:, None, :, :]).reshape(
+    num_envs, nf, nb * 3
+  )
+  # Reuse target_rot_q = q_inv * bq and hoist rob_bq_conj * q_fwd outside nf=9 by associativity!
+  target_rot_q = quat_mul(q_inv, bq)
+  target_rot = quat_to_tan_norm(target_rot_q).reshape(num_envs, nf, nb * 6)
+
+  rob_conj_fwd = quat_mul(
+    quat_conjugate(robot_body_quat_w),
+    robot_anchor_quat_w[:, None, :].expand(num_envs, nb, 4),
+  )
+  rel_base = quat_mul(
+    target_rot_q, rob_conj_fwd[:, None, :, :].expand(num_envs, nf, nb, 4)
+  )
+  target_rot_rel = quat_to_tan_norm(rel_base).reshape(num_envs, nf, nb * 6)
+  return target_pos, target_pos_rel, target_rot, target_rot_rel
+
+
+_COMPILED_UNION_TASK_OBS_FN: Any | None = None
+_COMPILED_UNION_TASK_OBS_INIT: bool = False
+
+
+def _get_union_task_obs_fn(device: torch.device) -> Any:
+  """Return Inductor-compiled union task obs kernel on CUDA (eager on CPU/fallback)."""
+  global _COMPILED_UNION_TASK_OBS_FN, _COMPILED_UNION_TASK_OBS_INIT
+  if device.type != "cuda":
+    return _compute_union_task_obs_eager
+  if not _COMPILED_UNION_TASK_OBS_INIT:
+    _COMPILED_UNION_TASK_OBS_INIT = True
+    try:
+      _COMPILED_UNION_TASK_OBS_FN = torch.compile(
+        _compute_union_task_obs_eager, mode="default"
+      )
+    except Exception:
+      _COMPILED_UNION_TASK_OBS_FN = _compute_union_task_obs_eager
+  return _COMPILED_UNION_TASK_OBS_FN or _compute_union_task_obs_eager
 
 
 @dataclass(kw_only=True)
@@ -69,6 +130,7 @@ class BfmMotionCommandCfg(CommandTermCfg):
   fixed_mode_index: int | None = None
   # L1: GPU-resident motion bank cache ("auto" uses GPU cache on CUDA with CPU memmap fallback).
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto"
+  motion_bank_dtype: MotionBankStorageDtype = "auto"
   gpu_cache_max_bytes: int | None = None
   gpu_cache_vram_fraction: float = 0.20
 
@@ -134,6 +196,8 @@ class BfmMotionCommand(CommandTerm):
           bank_to_entity_jidx=self._bank_to_entity_jidx,
           max_vram_bytes=cfg.gpu_cache_max_bytes,
           vram_fraction=cfg.gpu_cache_vram_fraction,
+          storage_dtype=cfg.motion_bank_dtype,
+          anchor_body_index=self.motion_anchor_body_index,
         )
         self._active_gpu_cache = self._train_gpu_cache
         self._use_gpu_cache = True
@@ -150,7 +214,7 @@ class BfmMotionCommand(CommandTerm):
     self.motion_ids = torch.zeros(self.num_envs, dtype=torch.long, device=idx_device)
     self.time_steps = torch.zeros(self.num_envs, dtype=torch.long, device=idx_device)
     self.motion_sampling_prob = torch.ones(
-      self.train_bank.num_motions, dtype=torch.float32
+      self.train_bank.num_motions, dtype=torch.float32, device=idx_device
     )
     self._fail_counts = torch.zeros(
       self.train_bank.num_motions, dtype=torch.float32, device=idx_device
@@ -290,6 +354,8 @@ class BfmMotionCommand(CommandTerm):
             bank_to_entity_jidx=self._bank_to_entity_jidx,
             max_vram_bytes=self.cfg.gpu_cache_max_bytes,
             vram_fraction=self.cfg.gpu_cache_vram_fraction,
+            storage_dtype=self.cfg.motion_bank_dtype,
+            anchor_body_index=self.motion_anchor_body_index,
           )
         self._active_gpu_cache = self._test_gpu_cache
     else:
@@ -418,9 +484,27 @@ class BfmMotionCommand(CommandTerm):
       self._visit_counts.scatter_add_(0, mids, torch.ones(n, dtype=torch.float32))
 
   def update_adaptive_sampling(self) -> None:
-    """Update motion sampling probabilities from per-clip failure rate."""
+    """Update motion sampling probabilities from per-clip failure rate (zero-sync on GPU)."""
     if not self.cfg.adaptive_sampling or self.is_evaluating:
       return
+    if self.using_gpu_cache:
+      # 100% GPU-resident branchless EMA update: zero D2H/H2D copies and zero host sync!
+      visited = self._visit_counts > 0
+      fail_rate = self._fail_counts / self._visit_counts.clamp_min(1.0)
+      alpha = float(self.cfg.adaptive_alpha)
+      target = (1.0 - alpha) * (fail_rate + 0.05) + alpha
+      updated = (0.8 * self.motion_sampling_prob + 0.2 * target).clamp_(
+        min=0.05, max=10.0
+      )
+      torch.where(
+        visited, updated, self.motion_sampling_prob, out=self.motion_sampling_prob
+      )
+      self._fail_counts.zero_()
+      self._visit_counts.zero_()
+      if self._train_gpu_cache is not None:
+        self._train_gpu_cache.sync_sampling_weights(self.motion_sampling_prob)
+      return
+
     fail_cpu = self._fail_counts.detach().cpu()
     visit_cpu = self._visit_counts.detach().cpu()
     visited = visit_cpu > 0
@@ -436,8 +520,6 @@ class BfmMotionCommand(CommandTerm):
     self.motion_sampling_prob.clamp_(min=0.05, max=10.0)
     self._fail_counts.zero_()
     self._visit_counts.zero_()
-    if self._train_gpu_cache is not None:
-      self._train_gpu_cache.sync_sampling_weights(self.motion_sampling_prob)
 
   def motion_time_out_mask(self) -> torch.Tensor:
     """Pure GPU (when cached) or CPU-fallback termination mask for clip end."""
@@ -505,14 +587,16 @@ class BfmMotionCommand(CommandTerm):
     gidx = self._global_time_index()
     if self.using_gpu_cache:
       assert self._active_gpu_cache is not None
-      cache = self._active_gpu_cache
-      torch.index_select(cache.joint_pos, 0, gidx, out=self._cur_joint_pos)
-      torch.index_select(cache.joint_vel, 0, gidx, out=self._cur_joint_vel)
-      torch.index_select(cache.body_pos_w, 0, gidx, out=self._cur_body_pos_w)
-      self._cur_body_pos_w[..., :2].add_(self._env.scene.env_origins[:, None, :2])
-      torch.index_select(cache.body_quat_w, 0, gidx, out=self._cur_body_quat_w)
-      torch.index_select(cache.body_lin_vel_w, 0, gidx, out=self._cur_body_lin_vel_w)
-      torch.index_select(cache.body_ang_vel_w, 0, gidx, out=self._cur_body_ang_vel_w)
+      self._active_gpu_cache.gather_step_into(
+        gidx,
+        self._env.scene.env_origins[:, None, :2],
+        out_joint_pos=self._cur_joint_pos,
+        out_joint_vel=self._cur_joint_vel,
+        out_body_pos_w=self._cur_body_pos_w,
+        out_body_quat_w=self._cur_body_quat_w,
+        out_body_lin_vel_w=self._cur_body_lin_vel_w,
+        out_body_ang_vel_w=self._cur_body_ang_vel_w,
+      )
       return
 
     bank = self.active_bank
@@ -538,9 +622,9 @@ class BfmMotionCommand(CommandTerm):
   def _gather_future_tensor(self, field_name: str, gidx: torch.Tensor) -> torch.Tensor:
     if self.using_gpu_cache:
       assert self._active_gpu_cache is not None
-      src = getattr(self._active_gpu_cache, field_name)
       flat = gidx.reshape(-1)
-      return torch.index_select(src, 0, flat).view(*gidx.shape, *src.shape[1:])
+      gathered = self._active_gpu_cache.gather_field(field_name, flat)
+      return gathered.view(*gidx.shape, *gathered.shape[1:])
     src = getattr(self.active_bank, field_name)
     return self.active_bank.gather(src, gidx, self.device)
 
@@ -569,32 +653,23 @@ class BfmMotionCommand(CommandTerm):
       self._union_idx_tensor, has_neg=True
     )
     bp = self._gather_future_tensor("body_pos_w", gidx)
-    bp = bp.clone()
-    bp[..., :2].add_(self._env.scene.env_origins[:, None, None, :2])
     bq = self._gather_future_tensor("body_quat_w", gidx)
     time_offsets = (
       frame_offsets.to(device=self.device, dtype=torch.float32) * self._env.step_dt
     ).unsqueeze(-1)
 
-    nf = len(_DEFAULT_UNION_FUTURE_IDX)
-    nb = len(self.cfg.body_names)
     q_inv_base = self.get_robot_anchor_quat_inv()
-    q_inv = q_inv_base[:, None, None, :].expand(-1, nf, nb, -1)
-    q_fwd = self.robot_anchor_quat_w[:, None, None, :].expand(-1, nf, nb, -1)
-
-    target_pos = quat_apply(
-      q_inv, bp - self.robot_anchor_pos_w[:, None, None, :]
-    ).reshape(self.num_envs, nf, -1)
-    target_pos_rel = quat_apply(
-      q_inv, bp - self.robot_body_pos_w[:, None, :, :]
-    ).reshape(self.num_envs, nf, -1)
-    target_rot = quat_to_tan_norm(quat_mul(q_inv, bq)).reshape(self.num_envs, nf, -1)
-
-    rob_bq_conj = quat_conjugate(self.robot_body_quat_w)[:, None, :, :].expand(
-      -1, nf, -1, -1
+    union_fn = _get_union_task_obs_fn(torch.device(self.device))
+    target_pos, target_pos_rel, target_rot, target_rot_rel = union_fn(
+      bp,
+      bq,
+      self._env.scene.env_origins[:, :2],
+      self.robot_anchor_pos_w,
+      self.robot_anchor_quat_w,
+      self.robot_body_pos_w,
+      self.robot_body_quat_w,
+      q_inv_base,
     )
-    rel_base = quat_mul(quat_mul(q_inv, quat_mul(bq, rob_bq_conj)), q_fwd)
-    target_rot_rel = quat_to_tan_norm(rel_base).reshape(self.num_envs, nf, -1)
 
     ucache = {
       "global_indices": gidx,
@@ -664,8 +739,7 @@ class BfmMotionCommand(CommandTerm):
     cache = self._get_future_cache(future_idx)
     if "body_pos_w" not in cache:
       bp = self._gather_future_tensor("body_pos_w", cache["global_indices"])
-      bp = bp.clone()
-      bp[..., :2] += self._env.scene.env_origins[:, None, None, :2]
+      bp[..., :2].add_(self._env.scene.env_origins[:, None, None, :2])
       cache["body_pos_w"] = bp
     return cache["body_pos_w"]
 

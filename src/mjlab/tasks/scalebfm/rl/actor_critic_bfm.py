@@ -1,4 +1,4 @@
-"""ActorCriticHumanoidTransformer ported 1:1 from ScaleBFM (FP32-safe Normal & non-inplace masking)."""
+"""ActorCriticHumanoidTransformer ported 1:1 from ScaleBFM (FP32-safe Normal, zero-cat split emb)."""
 
 from __future__ import annotations
 
@@ -33,6 +33,7 @@ class ActorCriticHumanoidTransformer(nn.Module):
     state_dependent_std: bool = False,
     std_clamp_range: tuple[float, float] = (0.001, 1.0),
     use_fused_add_rmsnorm: bool = True,
+    fp32_residual_fallback: bool = False,
   ):
     super().__init__()
     num_actor_prop_obs = obs_example["policy"].shape[-1]
@@ -50,6 +51,7 @@ class ActorCriticHumanoidTransformer(nn.Module):
     self.std_clamp_range = std_clamp_range
     self.noise_std_type = noise_std_type
     self.use_transformer_critic = use_transformer_critic
+    self.fp32_residual_fallback = bool(fp32_residual_fallback)
 
     self.actor = HumanoidTransformer(
       prop_obs_dim=num_actor_prop_obs,
@@ -60,6 +62,7 @@ class ActorCriticHumanoidTransformer(nn.Module):
       ff_dim=ff_dim,
       num_layers=num_layers,
       use_fused_add_rmsnorm=use_fused_add_rmsnorm,
+      fp32_residual_fallback=fp32_residual_fallback,
     )
     self.actor_task_embedder = TaskEmbedder(
       task_obs_dim=num_actor_task_obs,
@@ -81,6 +84,7 @@ class ActorCriticHumanoidTransformer(nn.Module):
       ff_dim=c_ff,
       num_layers=c_layers,
       use_fused_add_rmsnorm=use_fused_add_rmsnorm,
+      fp32_residual_fallback=fp32_residual_fallback,
     )
     self.critic_task_embedder = TaskEmbedder(
       task_obs_dim=num_critic_task_obs,
@@ -105,10 +109,10 @@ class ActorCriticHumanoidTransformer(nn.Module):
     self.distribution: Normal | None = None
     Normal.set_default_validate_args(False)
 
-  def get_actor_obs(
-    self, obs: dict[str, torch.Tensor], inference: bool = False
-  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-    del inference
+  def _extract_actor_obs_split(
+    self, obs: dict[str, torch.Tensor]
+  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Extract (prop, masked_task, action, mode_or_none) without allocating a 267-dim cat buffer."""
     prop_obs = obs["policy"]
     if prop_obs.dim() == 2:
       prop_obs = prop_obs.unsqueeze(-2)
@@ -120,16 +124,26 @@ class ActorCriticHumanoidTransformer(nn.Module):
       action_obs = action_obs.unsqueeze(-2)
 
     if self.has_mode:
-      mode_mapping = obs["mode_mapping"]
-      if mode_mapping.dim() == 2:
-        mode_mapping = mode_mapping.unsqueeze(-2).expand(-1, task_obs.shape[-2], -1)
       mode_obs = obs["mode"]
+      if "mode_mapping" in obs:
+        mode_mapping = obs["mode_mapping"]
+        if mode_mapping.dim() == 2:
+          mode_mapping = mode_mapping.unsqueeze(-2)
+        # Non-inplace multiplication so stored observations are never mutated.
+        task_obs = task_obs * mode_mapping
+      return prop_obs, task_obs, action_obs, mode_obs
+
+    return prop_obs, task_obs, action_obs, None
+
+  def get_actor_obs(
+    self, obs: dict[str, torch.Tensor], inference: bool = False
+  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    del inference
+    prop_obs, task_obs, action_obs, mode_obs = self._extract_actor_obs_split(obs)
+    if mode_obs is not None:
       if mode_obs.dim() == 2:
         mode_obs = mode_obs.unsqueeze(-2).expand(-1, task_obs.shape[-2], -1)
-      # Non-inplace multiplication so stored observations are never mutated.
-      task_obs = task_obs * mode_mapping
-      task_obs = torch.cat([task_obs, mode_obs], dim=-1)
-
+      task_obs = torch.cat([task_obs, mode_obs.to(dtype=task_obs.dtype)], dim=-1)
     return prop_obs, task_obs, action_obs
 
   def get_critic_obs(
@@ -146,13 +160,44 @@ class ActorCriticHumanoidTransformer(nn.Module):
       action_obs = action_obs.unsqueeze(-2)
     return prop_obs, task_obs, action_obs
 
+  def compute_action_dist_params(
+    self, obs: dict[str, torch.Tensor]
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    """Compute FP32 Gaussian (mean, std) using zero-cat split task embedder (A3c/A3d)."""
+    p, t, a, m = self._extract_actor_obs_split(obs)
+    task_tokens = (
+      self.actor_task_embedder(t, m) if m is not None else self.actor_task_embedder(t)
+    )
+    if self.state_dependent_std:
+      raw_mean, raw_std = torch.chunk(self.actor(p, a, task_tokens), 2, dim=-1)
+      mean = raw_mean.float()
+      raw_std_f = raw_std.float()
+      std = raw_std_f if self.noise_std_type == "scalar" else torch.exp(raw_std_f)
+      std = torch.clamp(std, min=self.std_clamp_range[0], max=self.std_clamp_range[1])
+    else:
+      mean = self.actor(p, a, task_tokens).float()
+      base = (
+        self.std.float()
+        if self.noise_std_type == "scalar"
+        else torch.exp(self.log_std.float())
+      )
+      std = torch.clamp(
+        base, min=self.std_clamp_range[0], max=self.std_clamp_range[1]
+      ).expand_as(mean)
+    return mean, std
+
   def _update_distribution(
     self,
     prop_obs: torch.Tensor,
     task_obs: torch.Tensor,
     action_obs: torch.Tensor,
+    mode_obs: torch.Tensor | None = None,
   ) -> None:
-    task_tokens = self.actor_task_embedder(task_obs)
+    task_tokens = (
+      self.actor_task_embedder(task_obs, mode_obs)
+      if mode_obs is not None
+      else self.actor_task_embedder(task_obs)
+    )
     if self.state_dependent_std:
       raw_mean, raw_std = torch.chunk(
         self.actor(prop_obs, action_obs, task_tokens), 2, dim=-1
@@ -175,18 +220,20 @@ class ActorCriticHumanoidTransformer(nn.Module):
     self.distribution = Normal(mean, std)
 
   def update_distribution(self, obs: dict[str, torch.Tensor]) -> None:
-    p, t, a = self.get_actor_obs(obs, inference=False)
-    self._update_distribution(p, t, a)
+    p, t, a, m = self._extract_actor_obs_split(obs)
+    self._update_distribution(p, t, a, m)
 
   def act(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-    p, t, a = self.get_actor_obs(obs, inference=False)
-    self._update_distribution(p, t, a)
+    p, t, a, m = self._extract_actor_obs_split(obs)
+    self._update_distribution(p, t, a, m)
     assert self.distribution is not None
     return self.distribution.sample()
 
   def act_inference(self, obs: dict[str, torch.Tensor]) -> torch.Tensor:
-    p, t, a = self.get_actor_obs(obs, inference=True)
-    task_tokens = self.actor_task_embedder(t)
+    p, t, a, m = self._extract_actor_obs_split(obs)
+    task_tokens = (
+      self.actor_task_embedder(t, m) if m is not None else self.actor_task_embedder(t)
+    )
     out = self.actor(p, a, task_tokens).float()
     return torch.chunk(out, 2, dim=-1)[0] if self.state_dependent_std else out
 

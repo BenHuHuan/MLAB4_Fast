@@ -18,6 +18,7 @@ Tier 2 (``RolloutStepMegaGraph``):
 from __future__ import annotations
 
 import gc
+from collections import OrderedDict
 from typing import Any, Callable, Sequence
 
 import torch
@@ -38,10 +39,17 @@ class EnvFullStepGraph:
     *,
     reset_pools: Sequence[tuple[AsyncResetPool, Callable[[], Any] | None]] = (),
     default_horizon: int = 24,
+    max_cached_graphs: int = 4,
   ) -> None:
     self.env = env
     self.graph: torch.cuda.CUDAGraph | None = None
     self.signature: tuple[Any, ...] | None = None
+    self._max_cached_graphs: int = max(1, int(max_cached_graphs))
+    self._graph_cache: OrderedDict[tuple[Any, ...], torch.cuda.CUDAGraph] = (
+      OrderedDict()
+    )
+    self._graph_pool = torch.cuda.graph_pool_handle()
+    self.graph_cache_hits: int = 0
     self.warm_steps: int = 0
     self.captures: int = 0
     self.replays: int = 0
@@ -531,11 +539,17 @@ class EnvFullStepGraph:
     env = self.env
     sig = self._build_signature()
     if self.signature != sig:
-      if self.graph is not None:
-        self.stream.synchronize()
-      self.graph = None
-      self.warm_steps = 0
-      self.signature = sig
+      cached = self._graph_cache.get(sig)
+      if cached is not None:
+        self._graph_cache.move_to_end(sig)
+        self.graph = cached
+        self.warm_steps = 2
+        self.signature = sig
+        self.graph_cache_hits += 1
+      else:
+        self.graph = None
+        self.warm_steps = 0
+        self.signature = sig
 
     current = torch.cuda.current_stream(env.device)
     self.stream.wait_stream(current)
@@ -576,6 +590,7 @@ class EnvFullStepGraph:
             self.graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(
               self.graph,
+              pool=self._graph_pool,
               stream=self.stream,
               capture_error_mode="thread_local",
             ):
@@ -585,6 +600,11 @@ class EnvFullStepGraph:
                 capture_mode=wp.CaptureMode.THREAD_LOCAL,
               ):
                 self._body()
+            self._graph_cache[sig] = self.graph
+            self._graph_cache.move_to_end(sig)
+            while len(self._graph_cache) > self._max_cached_graphs:
+              self.stream.synchronize()
+              self._graph_cache.popitem(last=False)
             self.captures += 1
           self.graph.replay()
           self.replays += 1
@@ -636,6 +656,13 @@ class EnvFullStepGraph:
     )
 
   def close(self) -> None:
+    if self._graph_cache:
+      try:
+        self.stream.synchronize()
+      except Exception:
+        pass
+      self._graph_cache.clear()
+    self.graph = None
     for pool, _ in self._reset_pools:
       pool.close()
     self._reset_pools.clear()

@@ -19,24 +19,40 @@ from mjlab.utils.async_io import AsyncCheckpointWorker, BatchedAsyncLogWriter
 from mjlab.utils.cpu_runtime import apply_cpu_execution_plan, partition_server_cpus
 
 
+def _clean_wrapper_key(key: str) -> str:
+  """Strip torch.compile (_orig_mod.) and DDP (module.) wrapper prefixes/infixes."""
+  cleaned = key.replace("._orig_mod.", ".").replace(".module.", ".")
+  for prefix in ("_orig_mod.", "module."):
+    if cleaned.startswith(prefix):
+      cleaned = cleaned[len(prefix) :]
+  return cleaned
+
+
 def _strip_orig_mod_keys(sd: dict[str, Any]) -> dict[str, Any]:
-  return {k.replace("._orig_mod.", "."): v for k, v in sd.items()}
+  return {_clean_wrapper_key(k): v for k, v in sd.items()}
 
 
 def _adapt_state_dict_for_module(
   module: torch.nn.Module, saved_sd: dict[str, Any]
 ) -> dict[str, Any]:
-  """Match saved state_dict keys to module keys regardless of torch.compile _orig_mod wrappers."""
+  """Match saved state_dict keys to module keys regardless of _orig_mod or DDP module wrappers."""
   clean_saved = _strip_orig_mod_keys(saved_sd)
   target_keys = list(module.state_dict().keys())
   adapted: dict[str, Any] = {}
   for tk in target_keys:
-    ck = tk.replace("._orig_mod.", ".")
+    ck = _clean_wrapper_key(tk)
     if tk in saved_sd:
       adapted[tk] = saved_sd[tk]
     elif ck in clean_saved:
       adapted[tk] = clean_saved[ck]
   return adapted
+
+
+class WandbSummaryWriter(SummaryWriter):
+  """SummaryWriter subclass enabling BatchedAsyncLogWriter background coalesced wandb.log."""
+
+  def _map_path(self, tag: str) -> str:
+    return tag
 
 
 class ScaleBfmRunner:
@@ -57,6 +73,7 @@ class ScaleBfmRunner:
     enable_cpu_optimizations: bool = True,
     enable_env_graph: bool = True,
     use_fused_add_rmsnorm: bool = True,
+    fp32_residual_fallback: bool = False,
   ):
     self.env = env
     self.device = env.device
@@ -129,7 +146,11 @@ class ScaleBfmRunner:
       )
     arch = _ARCH_PRESETS[key]
     self.policy = ActorCriticHumanoidTransformer(
-      obs, num_actions, use_fused_add_rmsnorm=use_fused_add_rmsnorm, **arch
+      obs,
+      num_actions,
+      use_fused_add_rmsnorm=use_fused_add_rmsnorm,
+      fp32_residual_fallback=fp32_residual_fallback,
+      **arch,
     )
     self.alg = ZeroSyncBfmPPO(self.policy, ppo_cfg or ZeroSyncBfmPpoCfg(), self.device)
     self.alg.init_storage(self.env.num_envs, num_steps_per_env, obs, num_actions)
@@ -154,15 +175,6 @@ class ScaleBfmRunner:
       except Exception as e:
         print(f"[WARN] MLAB4_Fast CPU/AsyncIO setup fell back ({e})", flush=True)
 
-    self.writer: Any = None
-    if self.is_main_rank:
-      raw_writer = SummaryWriter(log_dir=str(self.log_dir))
-      self.writer = (
-        BatchedAsyncLogWriter(raw_writer, worker_cpu_ids=io_cpus)
-        if enable_cpu_optimizations
-        else raw_writer
-      )
-
     self.wandb_run = None
     if use_wandb and self.is_main_rank:
       try:
@@ -177,6 +189,7 @@ class ScaleBfmRunner:
             "num_envs": env.num_envs,
             "num_steps_per_env": num_steps_per_env,
             "precision": self.alg.precision,
+            "fp32_residual_fallback": bool(fp32_residual_fallback),
             "mega_step_graph": self.step_opt_report.get("mega_step_graph", False),
             **arch,
           },
@@ -185,6 +198,21 @@ class ScaleBfmRunner:
         print(
           f"[WARN] wandb init failed ({e}); falling back to TensorBoard only.",
           flush=True,
+        )
+
+    self.writer: Any = None
+    self._wandb_async_handled = False
+    if self.is_main_rank:
+      if self.wandb_run is not None and enable_cpu_optimizations:
+        raw_writer: SummaryWriter = WandbSummaryWriter(log_dir=str(self.log_dir))
+        self.writer = BatchedAsyncLogWriter(raw_writer, worker_cpu_ids=io_cpus)
+        self._wandb_async_handled = True
+      else:
+        raw_writer = SummaryWriter(log_dir=str(self.log_dir))
+        self.writer = (
+          BatchedAsyncLogWriter(raw_writer, worker_cpu_ids=io_cpus)
+          if enable_cpu_optimizations
+          else raw_writer
         )
 
   def _build_ckpt_dict(self) -> dict[str, Any]:
@@ -372,7 +400,7 @@ class ScaleBfmRunner:
             for k, v in stats.items():
               self.writer.add_scalar(k, v, it + 1)
 
-        if self.wandb_run is not None:
+        if self.wandb_run is not None and not self._wandb_async_handled:
           self.wandb_run.log(stats, step=it + 1)
 
         if self.is_main_rank and ((it + 1) % 10 == 0 or it == start_iter):

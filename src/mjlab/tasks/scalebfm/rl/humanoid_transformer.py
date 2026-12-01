@@ -1,4 +1,4 @@
-"""ScaleBFM HumanoidTransformer with Blackwell Triton TinyAttn v2 (L4) + Persistent Add+RMSNorm (L6).
+"""ScaleBFM HumanoidTransformer with Triton TinyAttn v3 (A3b) + Fused Add+RMSNorm+RoPE (A3a).
 
 All parameter names and buffer semantics are 100% preserved for strict hot-reload
 compatibility with existing checkpoints (e.g., XXXL-6L 237-tensor ``model_500.pt``).
@@ -12,7 +12,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .triton_rmsnorm import fused_add_rms_norm
+from .triton_rmsnorm import fused_add_rms_norm, fused_add_rmsnorm_rope
 from .triton_tiny_attn import (
   can_use_triton_tiny_attn,
   tiny_attn_bshd,
@@ -119,7 +119,7 @@ def _attn_bshd_fallback(
 
 
 class HumanoidTransformerBlock(nn.Module):
-  """Blackwell MLAB4_Fast Transformer Block: Triton TinyAttn v2 + Persistent Add+RMSNorm."""
+  """Blackwell MLAB4_Fast Transformer Block: Triton TinyAttn v3 + Fused Add+RMSNorm+RoPE."""
 
   def __init__(
     self,
@@ -128,6 +128,7 @@ class HumanoidTransformerBlock(nn.Module):
     ff_dim: int,
     *,
     use_fused_add_rmsnorm: bool = True,
+    fp32_residual_fallback: bool = False,
   ):
     super().__init__()
     assert embed_dim % num_heads == 0, (
@@ -138,6 +139,7 @@ class HumanoidTransformerBlock(nn.Module):
     self.head_dim = embed_dim // num_heads
     self.scale = 1.0 / math.sqrt(self.head_dim)
     self.use_fused_add_rmsnorm = bool(use_fused_add_rmsnorm)
+    self.fp32_residual_fallback = bool(fp32_residual_fallback)
 
     # Exact parameter names preserved for 100% hot-reload compatibility with existing checkpoints!
     self.sa_qk = nn.Linear(embed_dim, 2 * embed_dim)
@@ -159,10 +161,16 @@ class HumanoidTransformerBlock(nn.Module):
   def _add_norm(
     self, x: torch.Tensor, residual: torch.Tensor, norm: RMSNorm
   ) -> tuple[torch.Tensor, torch.Tensor]:
+    out_bf16 = bool(self.fp32_residual_fallback and residual.dtype == torch.bfloat16)
     if self.use_fused_add_rmsnorm:
-      return fused_add_rms_norm(x, residual, norm.scale, norm.eps)
+      return fused_add_rms_norm(
+        x, residual, norm.scale, norm.eps, out_dtype_bf16=out_bf16
+      )
     new_x = x + residual
-    return norm(new_x), new_x
+    out = norm(new_x)
+    if out_bf16:
+      out = out.to(torch.bfloat16)
+    return out, new_x
 
   def forward(
     self,
@@ -171,12 +179,58 @@ class HumanoidTransformerBlock(nn.Module):
     bias_mask: torch.Tensor | None = None,
     last_token_only: bool = False,
   ) -> torch.Tensor:
+    out = self._forward_impl(
+      x,
+      c,
+      bias_mask=bias_mask,
+      last_token_only=last_token_only,
+      prev_residual=None,
+      return_split_ff=False,
+    )
+    assert isinstance(out, torch.Tensor)
+    return out
+
+  def _forward_impl(
+    self,
+    x: torch.Tensor,
+    c: torch.Tensor,
+    bias_mask: torch.Tensor | None = None,
+    last_token_only: bool = False,
+    *,
+    prev_residual: torch.Tensor | None = None,
+    return_split_ff: bool = False,
+  ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     B, S, D = x.shape
     T = c.shape[1]
     H, HD = self.num_heads, self.head_dim
 
-    x_norm = self.rmsnorm1(x)
-    x_rope = self.rope(x_norm)
+    if prev_residual is not None and self.use_fused_add_rmsnorm:
+      if S > self.rope.cos_cached.shape[1]:
+        self.rope._build_cache(S, x.device)
+      out_bf16 = bool(
+        self.fp32_residual_fallback and prev_residual.dtype == torch.bfloat16
+      )
+      x_norm, x_rope, x = fused_add_rmsnorm_rope(
+        x,
+        prev_residual,
+        self.rmsnorm1.scale,
+        self.rope.cos_cached,
+        self.rope.sin_cached,
+        self.rmsnorm1.eps,
+        out_dtype_bf16=out_bf16,
+      )
+    else:
+      if prev_residual is not None:
+        x = x + prev_residual
+      x_norm = self.rmsnorm1(x)
+      if (
+        self.fp32_residual_fallback
+        and x.is_cuda
+        and torch.is_autocast_enabled("cuda")
+        and torch.get_autocast_dtype("cuda") == torch.bfloat16
+      ):
+        x_norm = x_norm.to(torch.bfloat16)
+      x_rope = self.rope(x_norm)
 
     if last_token_only:
       # 100% mathematically identical to computing all S tokens and slicing [:, -1:, :]!
@@ -210,7 +264,10 @@ class HumanoidTransformerBlock(nn.Module):
           scale=self.scale,
         ).reshape(B, 1, D)
       x_norm3, x_last = self._add_norm(x_last, self.ca_out(ca_out), self.rmsnorm3)
-      return x_last + self.feed_forward(x_norm3)
+      ff_out = self.feed_forward(x_norm3)
+      if return_split_ff:
+        return x_last, ff_out
+      return x_last + ff_out
 
     qk = self.sa_qk(x_rope)
     v = self.sa_v(x_norm).view(B, S, H, HD)
@@ -244,7 +301,10 @@ class HumanoidTransformerBlock(nn.Module):
       ).reshape(B, S, D)
 
     x_norm3, x = self._add_norm(x, self.ca_out(ca_out), self.rmsnorm3)
-    return x + self.feed_forward(x_norm3)
+    ff_out = self.feed_forward(x_norm3)
+    if return_split_ff:
+      return x, ff_out
+    return x + ff_out
 
 
 class TaskEmbedder(nn.Module):
@@ -252,6 +312,7 @@ class TaskEmbedder(nn.Module):
     self, task_obs_dim, embedding_dim, reduced_task_dim=None, hidden_dims=None
   ):
     super().__init__()
+    self._has_reduced = reduced_task_dim is not None
     if reduced_task_dim is not None:
       self.task_projection = self._build_task_projection(
         task_obs_dim, reduced_task_dim, hidden_dims
@@ -285,8 +346,32 @@ class TaskEmbedder(nn.Module):
   def _normal_task_projection(self, task_obs):
     return self.task_projection(task_obs)
 
-  def forward(self, task_obs):
-    return self._forward_method(task_obs)
+  def forward(
+    self,
+    task_obs: torch.Tensor,
+    mode_obs: torch.Tensor | None = None,
+  ) -> torch.Tensor:
+    if mode_obs is None:
+      return self._forward_method(task_obs)
+    # A3c zero-cat split-weight linear projection: avoids allocating (B, T, 267) cat buffer
+    # while keeping the exact task_projection.weight (D_out, 267) parameter for hot-reload!
+    if isinstance(self.task_projection, nn.Linear):
+      w = self.task_projection.weight
+      b = self.task_projection.bias
+      n_task = task_obs.shape[-1]
+      out = F.linear(task_obs, w[:, :n_task], b)
+      mode_proj = F.linear(mode_obs.to(dtype=task_obs.dtype), w[:, n_task:])
+      if mode_proj.dim() == 2 and out.dim() == 3:
+        mode_proj = mode_proj.unsqueeze(-2)
+      out = out + mode_proj
+      if self._has_reduced:
+        return torch.matmul(out, self.W.to(out.dtype).T)
+      return out
+    if mode_obs.dim() == 2 and task_obs.dim() == 3:
+      mode_obs = mode_obs.unsqueeze(-2).expand(-1, task_obs.shape[-2], -1)
+    return self._forward_method(
+      torch.cat([task_obs, mode_obs.to(dtype=task_obs.dtype)], dim=-1)
+    )
 
   def init_weights(self):
     for m in self.modules():
@@ -309,12 +394,15 @@ class HumanoidTransformer(nn.Module):
     num_layers: int = 4,
     *,
     use_fused_add_rmsnorm: bool = True,
+    fp32_residual_fallback: bool = False,
   ):
     super().__init__()
     self.prop_obs_dim = prop_obs_dim
     self.action_dim = action_dim
     self.embed_dim = embed_dim
     self.head_dim = embed_dim // num_heads
+    self.use_fused_add_rmsnorm = bool(use_fused_add_rmsnorm)
+    self.fp32_residual_fallback = bool(fp32_residual_fallback)
 
     self.prop_projection = nn.Linear(prop_obs_dim, embed_dim)
     self.action_projection = nn.Linear(action_dim, embed_dim)
@@ -327,6 +415,7 @@ class HumanoidTransformer(nn.Module):
           num_heads,
           ff_dim,
           use_fused_add_rmsnorm=use_fused_add_rmsnorm,
+          fp32_residual_fallback=fp32_residual_fallback,
         )
         for _ in range(num_layers)
       ]
@@ -359,11 +448,12 @@ class HumanoidTransformer(nn.Module):
     a = self.action_projection(action_obs[:, 1:])
 
     # Under BF16 (range 3.39e38), cast empty_embedding to p.dtype so torch.cat does not
-    # silently promote the entire 6-layer residual stream to FP32 (-2.64 s/iter on XXXL-6L).
+    # silently promote the entire 6-layer residual stream to FP32 (-2.64 s/iter on XXXL-6L),
+    # unless fp32_residual_fallback=True is requested.
     # Under FP16 (max 65,504), keep residual stream FP32 so >65k SwiGLU outputs never overflow.
     empty_emb = (
       self.empty_embedding.to(dtype=p.dtype)
-      if p.dtype == torch.bfloat16
+      if (p.dtype == torch.bfloat16 and not self.fp32_residual_fallback)
       else self.empty_embedding
     )
     if a.shape[1] > 0:
@@ -383,14 +473,48 @@ class HumanoidTransformer(nn.Module):
       None if use_triton_sa else self._get_bias_mask(x.shape[1], x.device, x.dtype)
     )
     num_layers = len(self.transformer_blocks)
+    ff_out: torch.Tensor | None = None
     for i, blk in enumerate(self.transformer_blocks):
-      x = blk(
-        x,
-        task_tokens,
-        bias_mask=bias_mask,
-        last_token_only=(i == num_layers - 1),
+      is_last = i == num_layers - 1
+      # Preserve exact 4-arg blk.forward signature if monkey-patched or hooked externally.
+      use_split = (
+        self.use_fused_add_rmsnorm
+        and type(blk).forward is HumanoidTransformerBlock.forward
+        and "forward" not in blk.__dict__
+        and not blk._forward_hooks
+        and not blk._forward_pre_hooks
       )
-    x_last = self.final_norm(x[:, -1, :])
+      if use_split:
+        out = blk._forward_impl(
+          x,
+          task_tokens,
+          bias_mask=bias_mask,
+          last_token_only=is_last,
+          prev_residual=ff_out,
+          return_split_ff=True,
+        )
+        x, ff_out = out  # type: ignore[misc]
+      else:
+        if ff_out is not None:
+          x = x + ff_out
+          ff_out = None
+        x = blk(
+          x,
+          task_tokens,
+          bias_mask=bias_mask,
+          last_token_only=is_last,
+        )
+    if ff_out is not None:
+      out_bf16 = bool(self.fp32_residual_fallback and ff_out.dtype == torch.bfloat16)
+      x_last, _ = fused_add_rms_norm(
+        x[:, -1, :],
+        ff_out[:, -1, :],
+        self.final_norm.scale,
+        self.final_norm.eps,
+        out_dtype_bf16=out_bf16,
+      )
+    else:
+      x_last = self.final_norm(x[:, -1, :])
     return self.projection_head(x_last)
 
   @torch.no_grad()

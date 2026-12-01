@@ -605,7 +605,12 @@ def partition_server_cpus(
     wrk_groups = ordered
   else:
     if driver_physical_cores is None:
-      default_drv = 2 if n_phys >= 6 else 1
+      if n_phys >= 12:
+        default_drv = 4
+      elif n_phys >= 6:
+        default_drv = 2
+      else:
+        default_drv = 1
     else:
       default_drv = max(1, int(driver_physical_cores))
     n_drv = min(default_drv, n_phys - 1)
@@ -795,22 +800,44 @@ def pin_current_thread(cpu_ids: Sequence[int], *, is_worker: bool = False) -> No
     pass
 
 
+_RUNTIME_THREAD_PREFIXES = ("pt_autograd", "cuda", "nccl")
+
+
+def _read_thread_comm(tid: int) -> str:
+  """Return Linux thread name from ``/proc/self/task/<tid>/comm`` (empty on failure)."""
+  return (_read_str(_PROC_TASK_ROOT / str(tid) / "comm", "") or "").lower()
+
+
 def confine_process_threads(
   cpu_ids: Sequence[int],
   *,
   skip_tids: Iterable[int] = (),
   preserve_subset_affinities: bool = True,
+  main_cpu_id: int | None = None,
+  isolate_runtime_threads: bool = True,
 ) -> int:
   """Pin current process and all non-worker threads in ``/proc/self/task`` to ``cpu_ids``.
 
-  When ``preserve_subset_affinities=True`` (default), threads whose existing affinity is
-  already a non-empty strict subset of ``cpu_ids`` (for example, ``libgomp``'s 1-to-1
-  ``OMP_PROC_BIND=close`` per-core bindings) are left untouched instead of being widened.
+  When ``preserve_subset_affinities=True`` (default), secondary OpenMP worker bindings
+  (e.g. ``libgomp``'s 1-to-1 ``OMP_PROC_BIND=close`` masks on non-primary cores) are
+  preserved. However, threads that piled onto the single ``main_cpu_id`` core after
+  ``libgomp`` narrowed the main thread (notably ``pt_autograd_*``, ``cuda*``, ``nccl*``,
+  and lazily spawned Python/CUDA helpers) are spread across ``cpu_ids`` (with hot
+  PyTorch/CUDA/NCCL runtime threads isolated onto ``cpu_ids - {main_cpu_id}`` when
+  ``isolate_runtime_threads=True``) so Core 0 never becomes a single-core bottleneck.
   """
   if not cpu_ids or not hasattr(os, "sched_setaffinity"):
     return 0
-  mask = set(int(c) for c in cpu_ids)
+  ordered_cpus = tuple(int(c) for c in cpu_ids)
+  mask = set(ordered_cpus)
   skipped = set(int(t) for t in skip_tids)
+  eff_main_cpu = (
+    int(main_cpu_id)
+    if (main_cpu_id is not None and int(main_cpu_id) in mask)
+    else ordered_cpus[0]
+  )
+  secondary_mask = mask - {eff_main_cpu}
+  main_tid = getattr(threading.main_thread(), "native_id", None)
   pinned = 0
   has_get = hasattr(os, "sched_getaffinity")
   if _PROC_TASK_ROOT.is_dir():
@@ -821,11 +848,42 @@ def confine_process_threads(
       if tid in skipped:
         continue
       try:
+        comm = _read_thread_comm(tid) if isolate_runtime_threads else ""
+        is_hot_runtime = bool(
+          isolate_runtime_threads
+          and secondary_mask
+          and comm.startswith(_RUNTIME_THREAD_PREFIXES)
+        )
+        if is_hot_runtime:
+          os.sched_setaffinity(tid, secondary_mask)
+          pinned += 1
+          continue
         if preserve_subset_affinities and has_get:
           cur = os.sched_getaffinity(tid)
-          if cur and cur.issubset(mask) and len(cur) < len(mask):
+          # Never leave main thread or children stuck on a single core {eff_main_cpu}:
+          # widening main_tid to the full driver mask ensures lazily spawned threads
+          # (e.g. pt_autograd_0 created on the first .backward()) never inherit {0}.
+          stuck_on_main_core = len(mask) > 1 and cur == {eff_main_cpu}
+          if (
+            cur
+            and cur.issubset(mask)
+            and len(cur) < len(mask)
+            and not stuck_on_main_core
+          ):
             continue
-        os.sched_setaffinity(tid, mask)
+        target = (
+          secondary_mask
+          if (
+            isolate_runtime_threads
+            and len(secondary_mask) >= 2
+            and main_tid is not None
+            and tid != main_tid
+            and has_get
+            and os.sched_getaffinity(tid) == {eff_main_cpu}
+          )
+          else mask
+        )
+        os.sched_setaffinity(tid, target)
         pinned += 1
       except OSError:
         continue
@@ -834,7 +892,10 @@ def confine_process_threads(
       skip_cur = False
       if preserve_subset_affinities and has_get:
         cur = os.sched_getaffinity(0)
-        if cur and cur.issubset(mask) and len(cur) < len(mask):
+        stuck_on_main_core = len(mask) > 1 and cur == {eff_main_cpu}
+        if (
+          cur and cur.issubset(mask) and len(cur) < len(mask) and not stuck_on_main_core
+        ):
           skip_cur = True
       if not skip_cur:
         os.sched_setaffinity(0, mask)
@@ -868,6 +929,8 @@ def apply_cpu_execution_plan(
     target_cpus,
     skip_tids=worker_tids,
     preserve_subset_affinities=True,
+    main_cpu_id=plan.main_thread_cpu_id,
+    isolate_runtime_threads=True,
   )
   interop_threads: int | None = None
   if configure_torch_threads:

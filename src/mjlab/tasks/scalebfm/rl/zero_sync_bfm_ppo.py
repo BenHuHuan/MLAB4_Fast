@@ -1,10 +1,12 @@
-"""Dual-LR Zero-Sync PPO for ScaleBFM HumanoidTransformer (L5 Dual-Stream + L7 Hardening).
+"""Dual-LR Zero-Sync PPO for ScaleBFM HumanoidTransformer (A1 + A3c + A3d + C1-Strict DDP).
 
 Supports explicit precision contracts (``fp32`` strict IEEE default, ``tf32``,
-``fp16`` with zero-sync ``GradScaler``, ``bf16`` with automatic ``sm_75 -> fp16``
-fallback), Blackwell dual-stream Actor/Critic overlap (L5), native fused Adam
-``found_inf`` fail-closed NaN guards, exact GPU float64 KL-LR, compatible Adam
-checkpoint export/restore, and optional multi-GPU DDP synchronization.
+``fp16`` with zero-sync ``GradScaler`` + min-scale floor, ``bf16`` with automatic
+``sm_75 -> fp16`` fallback), ``max-autotune-no-cudagraphs`` on ``sm_80+`` (A1),
+packed BF16 ``DictRolloutStorage`` with pre-masked ``policy_task`` & scalar ``old_sigma`` (A3c),
+compiled pure-FP32 analytical PPO loss/KL (A3d), bucketed BF16 ``DistributedDataParallel``
+with global advantage normalization (C1-Strict), native fused Adam ``found_inf`` fail-closed
+NaN guards, exact GPU float64 KL-LR, and compatible Adam checkpoint export/restore.
 """
 
 from __future__ import annotations
@@ -19,6 +21,8 @@ import torch
 import torch.distributed as dist
 import torch.nn as nn
 import torch.optim as optim
+from torch.distributed.algorithms.ddp_comm_hooks import default_hooks as ddp_hooks
+from torch.nn.parallel import DistributedDataParallel as DDP
 
 from mjlab.rl.zero_sync_ppo import (
   export_compatible_adam_state_dict,
@@ -27,6 +31,9 @@ from mjlab.rl.zero_sync_ppo import (
 from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
 
 PrecisionMode = Literal["fp32", "tf32", "fp16", "bf16"]
+
+_LOG_SQRT_2PI = 0.5 * math.log(2.0 * math.pi)
+_HALF_LOG_2PI_E = 0.5 + _LOG_SQRT_2PI
 
 
 def resolve_precision_mode(
@@ -56,6 +63,17 @@ def resolve_precision_mode(
       )
       return "fp16"
   return req  # type: ignore[return-value]
+
+
+def resolve_compile_mode(compile_mode: str, device: torch.device) -> str:
+  """Resolve torch.compile mode: max-autotune-no-cudagraphs on sm_80+, default on sm_75."""
+  req = str(compile_mode).lower()
+  if req != "auto":
+    return req
+  if device.type != "cuda" or not torch.cuda.is_available():
+    return "default"
+  major, _minor = torch.cuda.get_device_capability(device)
+  return "max-autotune-no-cudagraphs" if major >= 8 else "default"
 
 
 @contextmanager
@@ -107,8 +125,90 @@ def _precision_context(
       yield
 
 
+def analytical_ppo_actor_loss(
+  mean: torch.Tensor,
+  std: torch.Tensor,
+  actions: torch.Tensor,
+  adv: torch.Tensor,
+  old_logp: torch.Tensor,
+  old_mu: torch.Tensor,
+  old_sigma: torch.Tensor,
+  clip_param: float,
+  entropy_coef: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+  """A3d: Pure-FP32 analytical Normal log_prob, entropy, Gaussian KL, and PPO surrogate."""
+  mean_f = mean.float()
+  std_f = std.float()
+  act_f = actions.float()
+  inv_std = std_f.reciprocal()
+  z = (act_f - mean_f) * inv_std
+  log_std = torch.log(std_f)
+  actions_logp = (-0.5 * (z * z) - log_std - _LOG_SQRT_2PI).sum(dim=-1)
+  ent_mean = (log_std + _HALF_LOG_2PI_E).sum(dim=-1).mean()
+
+  with torch.no_grad():
+    var = std_f * std_f
+    old_var = old_sigma * old_sigma
+    diff = old_mu - mean_f
+    kl = torch.sum(
+      torch.log(std_f / (old_sigma + 1e-8) + 1e-8)
+      + (old_var + diff * diff) / (2.0 * var + 1e-8)
+      - 0.5,
+      dim=-1,
+    )
+    kl_mean = torch.mean(kl)
+
+  ratio = torch.exp(actions_logp - torch.squeeze(old_logp, -1))
+  adv_1d = torch.squeeze(adv, -1)
+  surr = -adv_1d * ratio
+  surr_clipped = -adv_1d * torch.clamp(ratio, 1.0 - clip_param, 1.0 + clip_param)
+  surrogate_loss = torch.max(surr, surr_clipped).mean()
+  actor_loss = surrogate_loss - entropy_coef * ent_mean
+  return actor_loss, surrogate_loss, ent_mean, kl_mean
+
+
+class _ActorDdpBranch(nn.Module):
+  """Thin DDP wrapper owning ONLY Actor params (no Critic submodule leakage!)."""
+
+  def __init__(self, policy: ActorCriticHumanoidTransformer):
+    super().__init__()
+    # Keep non-Module reference via object.__setattr__ so nn.Module does NOT register Critic params!
+    object.__setattr__(self, "_policy_ref", policy)
+    self.actor = policy.actor
+    self.actor_task_embedder = policy.actor_task_embedder
+    if not policy.state_dependent_std:
+      if policy.noise_std_type == "scalar":
+        self.std = policy.std
+      else:
+        self.log_std = policy.log_std
+
+  def forward(
+    self, obs_mb: dict[str, torch.Tensor]
+  ) -> tuple[torch.Tensor, torch.Tensor]:
+    policy: ActorCriticHumanoidTransformer = object.__getattribute__(
+      self, "_policy_ref"
+    )
+    return policy.compute_action_dist_params(obs_mb)
+
+
+class _CriticDdpBranch(nn.Module):
+  """Thin DDP wrapper owning ONLY Critic params (no Actor submodule leakage!)."""
+
+  def __init__(self, policy: ActorCriticHumanoidTransformer):
+    super().__init__()
+    object.__setattr__(self, "_policy_ref", policy)
+    self.critic = policy.critic
+    self.critic_task_embedder = policy.critic_task_embedder
+
+  def forward(self, obs_mb: dict[str, torch.Tensor]) -> torch.Tensor:
+    policy: ActorCriticHumanoidTransformer = object.__getattribute__(
+      self, "_policy_ref"
+    )
+    return policy.evaluate(obs_mb)
+
+
 class DictRolloutStorage:
-  """GPU-resident dict-observation rollout storage with pre-step staging for EnvFullStepGraph."""
+  """GPU-resident dict-observation rollout storage with A3c packed BF16 & pre-masked task obs."""
 
   def __init__(
     self,
@@ -117,20 +217,67 @@ class DictRolloutStorage:
     obs_example: dict[str, torch.Tensor],
     num_actions: int,
     device: torch.device | str,
+    *,
+    obs_dtype: torch.dtype | None = None,
+    pre_mask_policy_task: bool = False,
+    scalar_sigma: bool = False,
   ):
     self.num_envs = num_envs
     self.num_transitions_per_env = num_transitions_per_env
     self.device = torch.device(device)
     self.step = 0
+    self.pre_mask_policy_task = bool(
+      pre_mask_policy_task
+      and "policy_task" in obs_example
+      and "mode_mapping" in obs_example
+    )
+    self.scalar_sigma = bool(scalar_sigma)
 
-    self.obs: dict[str, torch.Tensor] = {
-      k: torch.zeros(
-        (num_transitions_per_env, num_envs, *v.shape[1:]),
-        dtype=v.dtype,
+    stored_items = [
+      (k, v)
+      for k, v in obs_example.items()
+      if not (self.pre_mask_policy_task and k == "mode_mapping")
+    ]
+    # Pack homogeneous-dtype obs into ONE contiguous flat tensor for single-kernel gather (A3c).
+    self._obs_dtype: torch.dtype | None = obs_dtype
+    can_pack = len(stored_items) > 0 and (
+      obs_dtype is not None or len({v.dtype for _, v in stored_items}) == 1
+    )
+    self._packed_obs: torch.Tensor | None = None
+    self._obs_layout: list[tuple[str, int, int, tuple[int, ...]]] = []
+    self._total_obs_elems = 0
+    self.obs: dict[str, torch.Tensor] = {}
+
+    if can_pack:
+      pack_dtype = obs_dtype if obs_dtype is not None else stored_items[0][1].dtype
+      offset = 0
+      for k, v in stored_items:
+        feat_shape = tuple(v.shape[1:])
+        n_elems = 1
+        for dim in feat_shape:
+          n_elems *= int(dim)
+        self._obs_layout.append((k, offset, offset + n_elems, feat_shape))
+        offset += n_elems
+      self._total_obs_elems = offset
+      self._packed_obs = torch.zeros(
+        (num_transitions_per_env, num_envs, offset),
+        dtype=pack_dtype,
         device=self.device,
       )
-      for k, v in obs_example.items()
-    }
+      for k, start, end, feat_shape in self._obs_layout:
+        self.obs[k] = self._packed_obs[..., start:end].view(
+          num_transitions_per_env, num_envs, *feat_shape
+        )
+    else:
+      self.obs = {
+        k: torch.zeros(
+          (num_transitions_per_env, num_envs, *v.shape[1:]),
+          dtype=obs_dtype if obs_dtype is not None else v.dtype,
+          device=self.device,
+        )
+        for k, v in stored_items
+      }
+
     self.actions = torch.zeros(
       num_transitions_per_env, num_envs, num_actions, device=self.device
     )
@@ -145,9 +292,12 @@ class DictRolloutStorage:
     self.mu = torch.zeros(
       num_transitions_per_env, num_envs, num_actions, device=self.device
     )
-    self.sigma = torch.zeros(
-      num_transitions_per_env, num_envs, num_actions, device=self.device
-    )
+    if self.scalar_sigma:
+      self.sigma = torch.zeros(1, num_actions, device=self.device)
+    else:
+      self.sigma = torch.zeros(
+        num_transitions_per_env, num_envs, num_actions, device=self.device
+      )
     self.returns = torch.zeros(num_transitions_per_env, num_envs, 1, device=self.device)
     self.advantages = torch.zeros(
       num_transitions_per_env, num_envs, 1, device=self.device
@@ -159,7 +309,13 @@ class DictRolloutStorage:
       raise OverflowError("Rollout storage overflow")
     s = self.step
     for k, buf in self.obs.items():
-      buf[s].copy_(obs[k])
+      src = obs[k]
+      if self.pre_mask_policy_task and k == "policy_task" and "mode_mapping" in obs:
+        mm = obs["mode_mapping"]
+        if mm.dim() == 2 and src.dim() == 3:
+          mm = mm.unsqueeze(-2)
+        src = src * mm
+      buf[s].copy_(src)
 
   def commit_transition(
     self,
@@ -179,7 +335,10 @@ class DictRolloutStorage:
     self.values[s].copy_(values.view(-1, 1))
     self.actions_log_prob[s].copy_(actions_log_prob.view(-1, 1))
     self.mu[s].copy_(mu)
-    self.sigma[s].copy_(sigma)
+    if self.scalar_sigma:
+      self.sigma.copy_(sigma[0:1])
+    else:
+      self.sigma[s].copy_(sigma)
     self.step += 1
 
   def add_transitions(
@@ -221,18 +380,34 @@ class DictRolloutStorage:
     self.advantages = self.returns - self.values
     # Isolate rare non-finite transition(s) so 1 bad value cannot poison all 524k advantages
     # via mean()/std(), while still failing closed if EVERY transition is non-finite.
+    # Under multi-GPU DDP (C1-Strict), synchronize global mean/std across all ranks!
     finite_mask = torch.isfinite(self.advantages)
-    valid_count = finite_mask.sum()
-    has_any_valid = valid_count > 0
+    valid_count = finite_mask.sum().to(dtype=torch.float64)
     safe_adv = torch.where(
       finite_mask, self.advantages, torch.zeros_like(self.advantages)
     )
-    adv_mean = safe_adv.sum() / valid_count.clamp_min(1)
-    adv_var = torch.where(
+    adv_sum = safe_adv.sum(dtype=torch.float64)
+    use_dist = bool(
+      dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1
+    )
+    if use_dist:
+      stats_vec = torch.stack((adv_sum, valid_count))
+      dist.all_reduce(stats_vec, op=dist.ReduceOp.SUM)
+      adv_sum = stats_vec[0]
+      valid_count = stats_vec[1]
+
+    has_any_valid = valid_count > 0.0
+    adv_mean = (adv_sum / valid_count.clamp_min(1.0)).to(dtype=self.advantages.dtype)
+    sq_diff_sum = torch.where(
       finite_mask,
       (self.advantages - adv_mean).pow(2),
       torch.zeros_like(self.advantages),
-    ).sum() / (valid_count - 1).clamp_min(1)
+    ).sum(dtype=torch.float64)
+    if use_dist:
+      dist.all_reduce(sq_diff_sum, op=dist.ReduceOp.SUM)
+    adv_var = (sq_diff_sum / (valid_count - 1.0).clamp_min(1.0)).to(
+      dtype=self.advantages.dtype
+    )
     norm_adv = torch.where(
       finite_mask,
       (self.advantages - adv_mean) / (torch.sqrt(adv_var) + 1e-8),
@@ -245,20 +420,38 @@ class DictRolloutStorage:
   ) -> Iterator[tuple]:
     batch_size = self.num_envs * self.num_transitions_per_env
     mini_batch_size = batch_size // num_mini_batches
-    flat_obs = {k: v.flatten(0, 1) for k, v in self.obs.items()}
+    flat_packed = (
+      self._packed_obs.reshape(batch_size, self._total_obs_elems)
+      if self._packed_obs is not None
+      else None
+    )
+    flat_obs = (
+      None
+      if flat_packed is not None
+      else {k: v.flatten(0, 1) for k, v in self.obs.items()}
+    )
     flat_actions = self.actions.flatten(0, 1)
     flat_values = self.values.flatten(0, 1)
     flat_returns = self.returns.flatten(0, 1)
     flat_old_logp = self.actions_log_prob.flatten(0, 1)
     flat_adv = self.advantages.flatten(0, 1)
     flat_mu = self.mu.flatten(0, 1)
-    flat_sigma = self.sigma.flatten(0, 1)
+    flat_sigma = None if self.scalar_sigma else self.sigma.flatten(0, 1)
 
     for _ in range(num_epochs):
       indices = torch.randperm(batch_size, device=self.device)
       for i in range(num_mini_batches):
         idx = indices[i * mini_batch_size : (i + 1) * mini_batch_size]
-        obs_mb = {k: v[idx] for k, v in flat_obs.items()}
+        if flat_packed is not None:
+          mb_packed = torch.index_select(flat_packed, 0, idx)
+          obs_mb = {
+            k: mb_packed[:, start:end].view(mini_batch_size, *feat_shape)
+            for k, start, end, feat_shape in self._obs_layout
+          }
+        else:
+          assert flat_obs is not None
+          obs_mb = {k: v[idx] for k, v in flat_obs.items()}
+        sigma_mb = self.sigma if flat_sigma is None else flat_sigma[idx]
         yield (
           obs_mb,
           flat_actions[idx],
@@ -267,7 +460,7 @@ class DictRolloutStorage:
           flat_returns[idx],
           flat_old_logp[idx],
           flat_mu[idx],
-          flat_sigma[idx],
+          sigma_mb,
         )
 
 
@@ -291,13 +484,17 @@ class ZeroSyncBfmPpoCfg:
   # Deprecated backwards-compatibility flag (None -> follow precision).
   use_bf16: bool | None = None
   use_compile: bool = True
-  use_dual_stream: bool = True
+  compile_mode: str = "auto"
+  # A1: Default False (saves 2-3 GiB VRAM, simplifies DDP; B=8192 already saturates 188 SMs).
+  use_dual_stream: bool = False
+  # A3c: Packed BF16 storage (gated on precision == "bf16") + pre-masked policy_task + scalar sigma.
+  use_packed_storage: bool = True
   min_actor_lr: float = 1e-6
   max_actor_lr: float = 1e-3
 
 
 class ZeroSyncBfmPPO:
-  """Zero-Sync Dual-Optimizer PPO for HumanoidTransformer with L5 Dual-Stream + L7 Hardening."""
+  """Zero-Sync Dual-Optimizer PPO for HumanoidTransformer (A1 + A3c + A3d + C1-Strict DDP)."""
 
   def __init__(
     self,
@@ -322,16 +519,55 @@ class ZeroSyncBfmPPO:
 
     self.actor_lr = float(cfg.actor_learning_rate)
     self.critic_lr = float(cfg.critic_learning_rate)
+    self.compile_mode = resolve_compile_mode(cfg.compile_mode, self.device)
 
     if cfg.use_compile and self.is_cuda:
-      self.policy.actor = torch.compile(self.policy.actor, mode="default")  # type: ignore[assignment]
-      self.policy.critic = torch.compile(self.policy.critic, mode="default")  # type: ignore[assignment]
+      self.policy.actor = torch.compile(self.policy.actor, mode=self.compile_mode)  # type: ignore[assignment]
+      self.policy.critic = torch.compile(self.policy.critic, mode=self.compile_mode)  # type: ignore[assignment]
       self.policy.actor_task_embedder = torch.compile(
-        self.policy.actor_task_embedder, mode="default"
+        self.policy.actor_task_embedder, mode=self.compile_mode
       )  # type: ignore[assignment]
       self.policy.critic_task_embedder = torch.compile(
-        self.policy.critic_task_embedder, mode="default"
+        self.policy.critic_task_embedder, mode=self.compile_mode
       )  # type: ignore[assignment]
+      self._ppo_actor_loss_fn = torch.compile(analytical_ppo_actor_loss, mode="default")
+    else:
+      self._ppo_actor_loss_fn = analytical_ppo_actor_loss
+
+    # C1-Strict: Bucketed DDP with overlapped backward AllReduce (+ bf16_compress_hook in bf16).
+    self._actor_ddp: DDP | None = None
+    self._critic_ddp: DDP | None = None
+    if self.is_distributed and self.world_size > 1:
+      dev_ids = (
+        [
+          self.device.index
+          if self.device.index is not None
+          else torch.cuda.current_device()
+        ]
+        if self.is_cuda
+        else None
+      )
+      actor_branch = _ActorDdpBranch(self.policy)
+      critic_branch = _CriticDdpBranch(self.policy)
+      self._actor_ddp = DDP(
+        actor_branch,
+        device_ids=dev_ids,
+        gradient_as_bucket_view=True,
+        static_graph=True,
+      )
+      self._critic_ddp = DDP(
+        critic_branch,
+        device_ids=dev_ids,
+        gradient_as_bucket_view=True,
+        static_graph=True,
+      )
+      if self.is_cuda and self.precision == "bf16":
+        self._actor_ddp.register_comm_hook(
+          state=None, hook=ddp_hooks.bf16_compress_hook
+        )
+        self._critic_ddp.register_comm_hook(
+          state=None, hook=ddp_hooks.bf16_compress_hook
+        )
 
     # Cache parameter lists once (zero per-minibatch list allocations).
     self._actor_params: list[nn.Parameter] = self.policy.actor_parameters
@@ -378,7 +614,7 @@ class ZeroSyncBfmPPO:
     self.actor_scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
     self.critic_scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
-    # L5: Dedicated critic CUDA stream for Actor/Critic overlap (disabled under DDP for NCCL ordering).
+    # Optional dual-stream Actor/Critic overlap (disabled by default & under DDP).
     self.use_dual_stream = bool(
       cfg.use_dual_stream and self.is_cuda and self.world_size == 1
     )
@@ -394,8 +630,20 @@ class ZeroSyncBfmPPO:
     obs_example: dict[str, torch.Tensor],
     num_actions: int,
   ) -> None:
+    # A3c: BF16 packed obs strictly gated on precision == "bf16" (bit-identical to autocast cast).
+    use_packed = bool(self.cfg.use_packed_storage)
+    obs_dtype = torch.bfloat16 if (use_packed and self.precision == "bf16") else None
+    pre_mask = bool(use_packed and self.policy.has_mode)
+    scalar_sigma = bool(use_packed and not self.policy.state_dependent_std)
     self.storage = DictRolloutStorage(
-      num_envs, num_steps_per_env, obs_example, num_actions, self.device
+      num_envs,
+      num_steps_per_env,
+      obs_example,
+      num_actions,
+      self.device,
+      obs_dtype=obs_dtype,
+      pre_mask_policy_task=pre_mask,
+      scalar_sigma=scalar_sigma,
     )
 
   def _sync_lr_tensors(self) -> None:
@@ -496,6 +744,7 @@ class ZeroSyncBfmPPO:
       scale_t.clamp_min_(min_scale)
 
   def _allreduce_grads(self, params: list[nn.Parameter]) -> None:
+    """Fallback manual allreduce when DDP buckets are inactive (e.g. unit-test hooks)."""
     if not self.is_distributed or self.world_size <= 1:
       return
     inv_w = 1.0 / float(self.world_size)
@@ -514,38 +763,29 @@ class ZeroSyncBfmPPO:
     old_sigma_mb: torch.Tensor,
   ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
     with _amp_autocast(self.precision, self.device):
-      # Skip wasted Normal.sample() RNG draw during PPO update!
-      self.policy.update_distribution(obs_mb)
-    actions_logp = self.policy.get_actions_log_prob(actions_mb).float()
-    mu_batch = self.policy.action_mean.float()
-    sigma_batch = self.policy.action_std.float()
-    entropy_batch = self.policy.entropy.float()
+      if self._actor_ddp is not None:
+        mu_batch, sigma_batch = self._actor_ddp(obs_mb)
+      else:
+        mu_batch, sigma_batch = self.policy.compute_action_dist_params(obs_mb)
 
-    with torch.no_grad():
-      kl = torch.sum(
-        torch.log(sigma_batch / (old_sigma_mb + 1e-8) + 1e-8)
-        + (torch.square(old_sigma_mb) + torch.square(old_mu_mb - mu_batch))
-        / (2.0 * torch.square(sigma_batch) + 1e-8)
-        - 0.5,
-        dim=-1,
-      )
-      kl_mean = torch.mean(kl)
-
-    ratio = torch.exp(actions_logp - torch.squeeze(old_logp_mb, -1))
-    adv = torch.squeeze(adv_mb, -1)
-    surr = -adv * ratio
-    surr_clipped = -adv * torch.clamp(
-      ratio, 1.0 - self.cfg.clip_param, 1.0 + self.cfg.clip_param
+    actor_loss, surrogate_loss, ent_mean, kl_mean = self._ppo_actor_loss_fn(
+      mu_batch,
+      sigma_batch,
+      actions_mb,
+      adv_mb,
+      old_logp_mb,
+      old_mu_mb,
+      old_sigma_mb,
+      self.cfg.clip_param,
+      self.cfg.entropy_coef,
     )
-    surrogate_loss = torch.max(surr, surr_clipped).mean()
-    ent_mean = entropy_batch.mean()
-    actor_loss = surrogate_loss - self.cfg.entropy_coef * ent_mean
 
     self.actor_optimizer.zero_grad(set_to_none=True)
     if self.actor_scaler.is_enabled():
       self.actor_scaler.scale(actor_loss).backward()
-      # All-reduce BEFORE unscale_() so every DDP rank observes identical found_inf & scale!
-      self._allreduce_grads(self._actor_params)
+      # When DDP buckets are active, AllReduce already ran overlapped during backward() BEFORE unscale_().
+      if self._actor_ddp is None:
+        self._allreduce_grads(self._actor_params)
       self.actor_scaler.unscale_(self.actor_optimizer)
       grad_norm = nn.utils.clip_grad_norm_(self._actor_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
@@ -554,7 +794,8 @@ class ZeroSyncBfmPPO:
       self._clamp_scaler_min_scale(self.actor_scaler)
     else:
       actor_loss.backward()
-      self._allreduce_grads(self._actor_params)
+      if self._actor_ddp is None:
+        self._allreduce_grads(self._actor_params)
       grad_norm = nn.utils.clip_grad_norm_(self._actor_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
       found_inf = getattr(self.actor_optimizer, "found_inf", None)
@@ -578,7 +819,10 @@ class ZeroSyncBfmPPO:
     returns_mb: torch.Tensor,
   ) -> tuple[torch.Tensor, torch.Tensor]:
     with _amp_autocast(self.precision, self.device):
-      value_batch = self.policy.evaluate(obs_mb)
+      if self._critic_ddp is not None:
+        value_batch = self._critic_ddp(obs_mb)
+      else:
+        value_batch = self.policy.evaluate(obs_mb)
     value_batch = value_batch.float()
 
     if self.cfg.use_clipped_value_loss:
@@ -595,8 +839,8 @@ class ZeroSyncBfmPPO:
     self.critic_optimizer.zero_grad(set_to_none=True)
     if self.critic_scaler.is_enabled():
       self.critic_scaler.scale(critic_loss).backward()
-      # All-reduce BEFORE unscale_() so every DDP rank observes identical found_inf & scale!
-      self._allreduce_grads(self._critic_params)
+      if self._critic_ddp is None:
+        self._allreduce_grads(self._critic_params)
       self.critic_scaler.unscale_(self.critic_optimizer)
       grad_norm = nn.utils.clip_grad_norm_(self._critic_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
@@ -605,7 +849,8 @@ class ZeroSyncBfmPPO:
       self._clamp_scaler_min_scale(self.critic_scaler)
     else:
       critic_loss.backward()
-      self._allreduce_grads(self._critic_params)
+      if self._critic_ddp is None:
+        self._allreduce_grads(self._critic_params)
       grad_norm = nn.utils.clip_grad_norm_(self._critic_params, self.cfg.max_grad_norm)
       bad_grad = ~torch.isfinite(grad_norm)
       found_inf = getattr(self.critic_optimizer, "found_inf", None)
@@ -643,7 +888,6 @@ class ZeroSyncBfmPPO:
         self.cfg.num_mini_batches, self.cfg.num_learning_epochs
       ):
         if critic_stream is not None and default_stream is not None:
-          # L5: Overlap Critic forward/backward/step on dedicated stream across Blackwell SMs!
           critic_stream.wait_stream(default_stream)
           for k in ("critic", "critic_task", "action"):
             obs_mb[k].record_stream(critic_stream)
@@ -704,8 +948,9 @@ class ZeroSyncBfmPPO:
     ):
       kl_t = metrics_gpu[3]
       a_bad_t = metrics_gpu[4]
+      max_bad = float(max(n_updates, 1) * self.world_size)
       # Never ratchet actor_lr when all Actor minibatches were skipped (non-finite) or KL is non-finite.
-      has_valid_actor_step = (a_bad_t < float(max(n_updates, 1))) & torch.isfinite(kl_t)
+      has_valid_actor_step = (a_bad_t < max_bad) & torch.isfinite(kl_t)
       high_kl = has_valid_actor_step & (kl_t > (self.cfg.desired_kl * 2.0))
       low_kl = (
         has_valid_actor_step & (kl_t < (self.cfg.desired_kl / 2.0)) & (kl_t > 0.0)
@@ -716,6 +961,8 @@ class ZeroSyncBfmPPO:
         high_kl, lr_down, torch.where(low_kl, lr_up, self._actor_lr_fp64)
       )
       self._actor_lr_fp64.copy_(new_lr)
+      if self.is_distributed and self.world_size > 1:
+        dist.broadcast(self._actor_lr_fp64, src=0)
       self._actor_lr_gpu.copy_(self._actor_lr_fp64.to(torch.float32))
       packed = torch.cat((metrics_gpu, self._actor_lr_fp64.view(1)))
       # SINGLE coalesced D2H sync for the ENTIRE PPO update!
@@ -723,10 +970,11 @@ class ZeroSyncBfmPPO:
       self.actor_lr = float(new_lr_val)
     else:
       v_avg, s_avg, e_avg, kl_avg, a_bad_n, c_bad_n = metrics_gpu.tolist()
+      max_bad = float(max(n_updates, 1) * self.world_size)
       if (
         self.cfg.schedule == "adaptive"
         and self.cfg.desired_kl > 0.0
-        and a_bad_n < float(max(n_updates, 1))
+        and a_bad_n < max_bad
         and math.isfinite(kl_avg)
       ):
         if kl_avg > self.cfg.desired_kl * 2.0:

@@ -49,6 +49,7 @@ def make_tiangong3_scalebfm_env_cfg(
   play: bool = False,
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto",
   gpu_cache_max_bytes: int | None = None,
+  motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
 ) -> ManagerBasedRlEnvCfg:
   """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0."""
   actor_future_idx = (0, 1, 2, 3, 4, -1)
@@ -271,6 +272,7 @@ def make_tiangong3_scalebfm_env_cfg(
       velocity_range=VELOCITY_RANGE,
       motion_bank_mode=motion_bank_mode,
       gpu_cache_max_bytes=gpu_cache_max_bytes,
+      motion_bank_dtype=motion_bank_dtype,
     )
   }
 
