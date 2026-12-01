@@ -9,6 +9,7 @@ checkpoint export/restore, and optional multi-GPU DDP synchronization.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -218,9 +219,26 @@ class DictRolloutStorage:
       advantage = delta + next_is_not_terminal * gamma * lam * advantage
       self.returns[step] = advantage + self.values[step]
     self.advantages = self.returns - self.values
-    self.advantages = (self.advantages - self.advantages.mean()) / (
-      self.advantages.std() + 1e-8
+    # Isolate rare non-finite transition(s) so 1 bad value cannot poison all 524k advantages
+    # via mean()/std(), while still failing closed if EVERY transition is non-finite.
+    finite_mask = torch.isfinite(self.advantages)
+    valid_count = finite_mask.sum()
+    has_any_valid = valid_count > 0
+    safe_adv = torch.where(
+      finite_mask, self.advantages, torch.zeros_like(self.advantages)
     )
+    adv_mean = safe_adv.sum() / valid_count.clamp_min(1)
+    adv_var = torch.where(
+      finite_mask,
+      (self.advantages - adv_mean).pow(2),
+      torch.zeros_like(self.advantages),
+    ).sum() / (valid_count - 1).clamp_min(1)
+    norm_adv = torch.where(
+      finite_mask,
+      (self.advantages - adv_mean) / (torch.sqrt(adv_var) + 1e-8),
+      torch.zeros_like(self.advantages),
+    )
+    self.advantages = torch.where(has_any_valid, norm_adv, self.advantages)
 
   def mini_batch_generator(
     self, num_mini_batches: int, num_epochs: int
@@ -468,6 +486,15 @@ class ZeroSyncBfmPPO:
     with _precision_context(self.precision, self.device):
       return self.policy.evaluate(obs).float()
 
+  @staticmethod
+  def _clamp_scaler_min_scale(
+    scaler: torch.amp.GradScaler, min_scale: float = 1.0
+  ) -> None:
+    """Prevent FP32 GradScaler._scale underflow to 0.0 (inv_scale=+Inf -> NaN weights)."""
+    scale_t = getattr(scaler, "_scale", None)
+    if scale_t is not None:
+      scale_t.clamp_min_(min_scale)
+
   def _allreduce_grads(self, params: list[nn.Parameter]) -> None:
     if not self.is_distributed or self.world_size <= 1:
       return
@@ -524,6 +551,7 @@ class ZeroSyncBfmPPO:
       bad_grad = ~torch.isfinite(grad_norm)
       self.actor_scaler.step(self.actor_optimizer)
       self.actor_scaler.update()
+      self._clamp_scaler_min_scale(self.actor_scaler)
     else:
       actor_loss.backward()
       self._allreduce_grads(self._actor_params)
@@ -574,6 +602,7 @@ class ZeroSyncBfmPPO:
       bad_grad = ~torch.isfinite(grad_norm)
       self.critic_scaler.step(self.critic_optimizer)
       self.critic_scaler.update()
+      self._clamp_scaler_min_scale(self.critic_scaler)
     else:
       critic_loss.backward()
       self._allreduce_grads(self._critic_params)
@@ -674,8 +703,13 @@ class ZeroSyncBfmPPO:
       and self._actor_lr_gpu is not None
     ):
       kl_t = metrics_gpu[3]
-      high_kl = kl_t > (self.cfg.desired_kl * 2.0)
-      low_kl = (kl_t < (self.cfg.desired_kl / 2.0)) & (kl_t > 0.0)
+      a_bad_t = metrics_gpu[4]
+      # Never ratchet actor_lr when all Actor minibatches were skipped (non-finite) or KL is non-finite.
+      has_valid_actor_step = (a_bad_t < float(max(n_updates, 1))) & torch.isfinite(kl_t)
+      high_kl = has_valid_actor_step & (kl_t > (self.cfg.desired_kl * 2.0))
+      low_kl = (
+        has_valid_actor_step & (kl_t < (self.cfg.desired_kl / 2.0)) & (kl_t > 0.0)
+      )
       lr_down = (self._actor_lr_fp64 / 1.5).clamp_min(self.cfg.min_actor_lr)
       lr_up = (self._actor_lr_fp64 * 1.5).clamp_max(self.cfg.max_actor_lr)
       new_lr = torch.where(
@@ -689,7 +723,12 @@ class ZeroSyncBfmPPO:
       self.actor_lr = float(new_lr_val)
     else:
       v_avg, s_avg, e_avg, kl_avg, a_bad_n, c_bad_n = metrics_gpu.tolist()
-      if self.cfg.schedule == "adaptive" and self.cfg.desired_kl > 0.0:
+      if (
+        self.cfg.schedule == "adaptive"
+        and self.cfg.desired_kl > 0.0
+        and a_bad_n < float(max(n_updates, 1))
+        and math.isfinite(kl_avg)
+      ):
         if kl_avg > self.cfg.desired_kl * 2.0:
           self.actor_lr = max(self.cfg.min_actor_lr, self.actor_lr / 1.5)
         elif kl_avg < self.cfg.desired_kl / 2.0 and kl_avg > 0.0:

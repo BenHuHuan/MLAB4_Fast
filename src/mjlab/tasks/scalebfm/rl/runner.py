@@ -307,8 +307,11 @@ class ScaleBfmRunner:
             self.alg.storage.stage_obs(self._obs)  # type: ignore[union-attr]
             next_obs, rewards, terminated, truncated, _ = self.env.step(actions)
             dones = (terminated | truncated).to(torch.uint8)
-            bootstrapped_rew = (
-              rewards + self.alg.cfg.gamma * values.squeeze(-1) * truncated.float()
+            # Use torch.where so a non-finite value on a non-truncated step cannot produce NaN*0.0=NaN.
+            bootstrapped_rew = torch.where(
+              truncated.bool(),
+              rewards + self.alg.cfg.gamma * values.squeeze(-1),
+              rewards,
             )
             self.alg.storage.commit_transition(  # type: ignore[union-attr]
               actions, bootstrapped_rew, dones, values, logp, mu, sigma
@@ -321,12 +324,16 @@ class ScaleBfmRunner:
             last_values, self.alg.cfg.gamma, self.alg.cfg.lam
           )
 
-        # Single coalesced D2H sync for rollout stats.
+        # Single coalesced D2H sync for rollout stats (incl. non-finite rollout value count).
+        nf_rollout_vals = (
+          (~torch.isfinite(self.alg.storage.values)).sum().to(torch.float64)  # type: ignore[union-attr]
+        )
         roll_vec = torch.stack(
           [
             ep_rew_acc / self.num_steps_per_env,
             torch.nanmean(cmd.metrics["error_body_pos_g"]).to(torch.float64),
             torch.nanmean(cmd.metrics["error_anchor_pos"]).to(torch.float64),
+            nf_rollout_vals,
           ]
         ).tolist()
 
@@ -347,6 +354,7 @@ class ScaleBfmRunner:
         stats["train/mean_step_reward"] = roll_vec[0]
         stats["train/error_body_pos_g"] = roll_vec[1]
         stats["train/error_anchor_pos"] = roll_vec[2]
+        stats["rollout/nonfinite_values"] = roll_vec[3]
         stats["perf/fps"] = fps
         stats["perf/collect_s"] = t_col
         stats["perf/update_s"] = t_upd
@@ -368,10 +376,14 @@ class ScaleBfmRunner:
           self.wandb_run.log(stats, step=it + 1)
 
         if self.is_main_rank and ((it + 1) % 10 == 0 or it == start_iter):
+          nf_a = int(stats["train/nonfinite_actor_steps"])
+          nf_c = int(stats["train/nonfinite_critic_steps"])
+          nf_v = int(stats["rollout/nonfinite_values"])
+          nf_str = f" | nf=a{nf_a}/c{nf_c}/v{nf_v}" if (nf_a or nf_c or nf_v) else ""
           print(
             f"[iter {it + 1:05d}] FPS={fps:9.0f} (col={t_col:.2f}s upd={t_upd:.2f}s) | "
             f"rew={stats['train/mean_step_reward']:.3f} | err_g={stats['train/error_body_pos_g']:.3f}m | "
-            f"v_loss={stats['loss/value']:.4f} | kl={stats['train/kl']:.4f} | alr={stats['train/actor_lr']:.2e}",
+            f"v_loss={stats['loss/value']:.4f} | kl={stats['train/kl']:.4f} | alr={stats['train/actor_lr']:.2e}{nf_str}",
             flush=True,
           )
 

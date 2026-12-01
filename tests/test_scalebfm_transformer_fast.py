@@ -986,3 +986,197 @@ def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity() -> None:
     s.bind(("127.0.0.1", 0))
     port = int(s.getsockname()[1])
   mp.spawn(_gloo_ddp_worker, args=(2, port), nprocs=2, join=True)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_swiglu_fp16_high_activation_no_overflow_and_bf16_residual_dtype() -> None:
+  """Regression: >100k SwiGLU outputs must not overflow FP16, and BF16 must keep BF16 residual."""
+  from mjlab.tasks.scalebfm.rl.humanoid_transformer import HumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import _precision_context
+
+  dev = torch.device("cuda:0")
+  torch.manual_seed(0)
+  model = HumanoidTransformer(
+    prop_obs_dim=32,
+    action_dim=16,
+    output_dim=1,
+    embed_dim=128,
+    num_heads=2,
+    ff_dim=128,
+    num_layers=2,
+  ).to(dev)
+  model.init_weights()
+  # Reproduce trained Critic weights where gate_up (~200) -> silu*v (~20k) -> output (~120k > 65,504).
+  with torch.no_grad():
+    last_ff = model.transformer_blocks[-1].feed_forward
+    last_ff.gate_up.weight.fill_(15.0)
+    last_ff.output.weight.fill_(0.08)
+    model.projection_head.weight.fill_(0.01)
+
+  prop = torch.randn(16, 3, 32, device=dev)
+  act = torch.randn(16, 3, 16, device=dev)
+  task = torch.randn(16, 4, 128, device=dev)
+
+  # 1. FP16: residual stays FP32, SwiGLU output > 65,504 stays finite (eager + compiled fullgraph).
+  ff_max_fp16 = 0.0
+  blk0_dtype_fp16: list[torch.dtype] = []
+
+  def _hook_ff(_m, _inp, out):
+    nonlocal ff_max_fp16
+    ff_max_fp16 = max(ff_max_fp16, float(out.abs().max().item()))
+
+  def _hook_blk0(_m, inp, _out):
+    blk0_dtype_fp16.append(inp[0].dtype)
+
+  h1 = model.transformer_blocks[-1].feed_forward.output.register_forward_hook(_hook_ff)
+  h2 = model.transformer_blocks[0].register_forward_hook(_hook_blk0)
+  with _precision_context("fp16", dev):
+    out_fp16 = model(prop, act, task)
+  h1.remove()
+  h2.remove()
+  assert ff_max_fp16 > 70_000.0, (
+    f"Expected >70k SwiGLU output to exercise FP16 cliff, got {ff_max_fp16}"
+  )
+  assert blk0_dtype_fp16[0] == torch.float32
+  assert torch.isfinite(out_fp16).all(), (
+    "FP16 output became non-finite on >65,504 SwiGLU activation"
+  )
+  out_fp16.float().pow(2).mean().backward()
+  for name, param in model.named_parameters():
+    assert param.grad is None or torch.isfinite(param.grad).all(), (
+      f"Non-finite FP16 grad in {name}"
+    )
+  model.zero_grad(set_to_none=True)
+
+  # Compiled fullgraph check under FP16.
+  comp_fp16 = torch.compile(model, fullgraph=True)
+  with _precision_context("fp16", dev):
+    out_c16 = comp_fp16(prop, act, task)
+  assert torch.isfinite(out_c16).all()
+
+  # 2. BF16 (sm_80+): empty_embedding cast avoids FP32 residual contagion and stays finite at >70k.
+  major, _ = torch.cuda.get_device_capability(dev)
+  if major >= 8 and torch.cuda.is_bf16_supported():
+    blk0_dtype_bf16: list[torch.dtype] = []
+    h3 = model.transformer_blocks[0].register_forward_hook(
+      lambda _m, inp, _out: blk0_dtype_bf16.append(inp[0].dtype)
+    )
+    with _precision_context("bf16", dev):
+      out_bf16 = model(prop, act, task)
+    h3.remove()
+    assert blk0_dtype_bf16[0] == torch.bfloat16, (
+      f"Expected BF16 residual, got {blk0_dtype_bf16[0]}"
+    )
+    assert torch.isfinite(out_bf16).all()
+    comp_bf16 = torch.compile(model, fullgraph=True)
+    with _precision_context("bf16", dev):
+      out_cbf16 = comp_bf16(prop, act, task)
+    assert torch.isfinite(out_cbf16).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_fp16_grad_scaler_min_scale_floor_and_adaptive_lr_freeze() -> None:
+  """Regression: 200 skipped FP16 steps must not underflow GradScaler._scale to 0 or ratchet actor_lr."""
+  from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
+    ZeroSyncBfmPPO,
+    ZeroSyncBfmPpoCfg,
+  )
+
+  dev = torch.device("cuda:0")
+  obs = _make_dummy_obs(32, dev)
+  pol = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2
+  )
+  init_alr = 1.0e-5
+  ppo = ZeroSyncBfmPPO(
+    pol,
+    ZeroSyncBfmPpoCfg(
+      precision="fp16",
+      use_compile=False,
+      use_dual_stream=False,
+      num_learning_epochs=1,
+      num_mini_batches=1,
+      actor_learning_rate=init_alr,
+      desired_kl=0.01,
+    ),
+    dev,
+  )
+  ppo.init_storage(32, 2, obs, 29)
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(  # type: ignore[union-attr]
+      obs,
+      act,
+      torch.full((32,), float("nan"), device=dev),
+      torch.zeros(32, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(32, 1, device=dev), 0.99, 0.95)  # type: ignore[union-attr]
+  # Exceed the ~165-step FP32 subnormal underflow cliff (65536 * 0.5**165 -> 0.0 without floor).
+  for _ in range(200):
+    ppo.storage.step = 2  # type: ignore[union-attr]
+    st = ppo.update()
+    assert st["train/nonfinite_actor_steps"] == 1.0
+    assert st["train/nonfinite_critic_steps"] == 1.0
+
+  assert ppo.actor_scaler.get_scale() >= 1.0
+  assert ppo.critic_scaler.get_scale() >= 1.0
+  assert ppo.actor_lr == pytest.approx(init_alr, rel=0.0, abs=1e-12)
+
+  # Subsequent normal finite update must recover cleanly with zero weight corruption.
+  ppo.storage.clear()  # type: ignore[union-attr]
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(  # type: ignore[union-attr]
+      obs,
+      act,
+      torch.ones(32, device=dev),
+      torch.zeros(32, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(32, 1, device=dev), 0.99, 0.95)  # type: ignore[union-attr]
+  st_ok = ppo.update()
+  assert st_ok["train/nonfinite_actor_steps"] == 0.0
+  assert st_ok["train/nonfinite_critic_steps"] == 0.0
+  for name, param in pol.named_parameters():
+    assert torch.isfinite(param).all(), (
+      f"Parameter {name} corrupted after GradScaler recovery"
+    )
+
+
+def test_compute_returns_isolates_single_nonfinite_and_fails_closed_all_nan() -> None:
+  """Regression: 1 bad rollout value must not poison all advantages; all-NaN still fails closed."""
+  from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import DictRolloutStorage
+
+  dev = torch.device("cpu")
+  obs = _make_dummy_obs(16, dev)
+  st = DictRolloutStorage(16, 4, obs, 29, dev)
+  torch.manual_seed(42)
+  st.rewards.copy_(torch.randn(4, 16, 1))
+  st.values.copy_(torch.randn(4, 16, 1))
+  st.dones.zero_()
+  last_v = torch.randn(16, 1)
+
+  # 1. All-finite parity vs exact reference normalization.
+  st.compute_returns(last_v, 0.99, 0.95)
+  raw_adv = st.returns - st.values
+  ref_adv = (raw_adv - raw_adv.mean()) / (raw_adv.std() + 1e-8)
+  assert (st.advantages - ref_adv).abs().max().item() < 1e-6
+
+  # 2. Single NaN in env 0 must NOT poison envs 1..15.
+  st.values[2, 0, 0] = float("nan")
+  st.compute_returns(last_v, 0.99, 0.95)
+  assert torch.isfinite(st.advantages[:, 1:, :]).all()
+  assert (st.advantages[:3, 0, :] == 0.0).all()
+
+  # 3. All-NaN must still fail closed (preserve non-finite advantages).
+  st.rewards.fill_(float("nan"))
+  st.compute_returns(last_v, 0.99, 0.95)
+  assert (~torch.isfinite(st.advantages)).all()

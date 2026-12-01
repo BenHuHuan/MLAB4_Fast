@@ -75,6 +75,19 @@ class SwiGLU(nn.Module):
     self.output = nn.Linear(hidden_dim, input_dim, bias=False)
 
   def forward(self, x: torch.Tensor) -> torch.Tensor:
+    # Under CUDA FP16 autocast (max 65,504), quadratic silu(w_x)*v_x (~20k) followed by
+    # output projection (~115k in trained Critic) overflows FP16 -> Inf -> RMSNorm NaN.
+    # Compute the quadratic gate product & output projection in FP32 under FP16 autocast
+    # (returning FP32 directly into the FP32 residual stream); BF16 (max 3.39e38), TF32,
+    # and FP32 take the native fast path with zero overhead.
+    if (
+      x.is_cuda
+      and torch.is_autocast_enabled("cuda")
+      and torch.get_autocast_dtype("cuda") == torch.float16
+    ):
+      w_x, v_x = self.gate_up(x).chunk(2, dim=-1)
+      with torch.amp.autocast("cuda", enabled=False):
+        return self.output(F.silu(w_x.float()) * v_x.float())
     w_x, v_x = self.gate_up(x).chunk(2, dim=-1)
     return self.output(F.silu(w_x) * v_x)
 
@@ -345,14 +358,22 @@ class HumanoidTransformer(nn.Module):
     p = self.prop_projection(prop_obs)
     a = self.action_projection(action_obs[:, 1:])
 
+    # Under BF16 (range 3.39e38), cast empty_embedding to p.dtype so torch.cat does not
+    # silently promote the entire 6-layer residual stream to FP32 (-2.64 s/iter on XXXL-6L).
+    # Under FP16 (max 65,504), keep residual stream FP32 so >65k SwiGLU outputs never overflow.
+    empty_emb = (
+      self.empty_embedding.to(dtype=p.dtype)
+      if p.dtype == torch.bfloat16
+      else self.empty_embedding
+    )
     if a.shape[1] > 0:
       inter = torch.stack((p[:, :-1, :], a), dim=2).flatten(1, 2)
       x = torch.cat(
-        (inter, p[:, -1:, :], self.empty_embedding.expand(batch_size, -1, -1)),
+        (inter, p[:, -1:, :], empty_emb.expand(batch_size, -1, -1)),
         dim=1,
       )
     else:
-      x = torch.cat((p, self.empty_embedding.expand(batch_size, -1, -1)), dim=1)
+      x = torch.cat((p, empty_emb.expand(batch_size, -1, -1)), dim=1)
 
     # Bug 4 fix: only omit bias_mask when Triton TinyAttn will actually run!
     use_triton_sa = can_use_triton_tiny_attn(
