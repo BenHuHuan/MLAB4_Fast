@@ -1,3 +1,4 @@
+# pyright: reportInvalidTypeForm=false, reportMissingImports=false
 """Register-resident Triton Fused Tiny-Sequence Attention v2 (S <= 16, head_dim = 64).
 
 Key features (Blackwell RTX PRO 6000 sm_120 + Colab T4/L4/A100 + CPU compatible):
@@ -14,6 +15,7 @@ Key features (Blackwell RTX PRO 6000 sm_120 + Colab T4/L4/A100 + CPU compatible)
 from __future__ import annotations
 
 import math
+from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
@@ -24,8 +26,8 @@ try:
 
   HAS_TRITON = True
 except Exception:  # pragma: no cover - CPU/macOS/non-Triton fallback
-  triton = None  # type: ignore[assignment]
-  tl = None  # type: ignore[assignment]
+  triton = cast(Any, None)
+  tl = cast(Any, None)
   HAS_TRITON = False
 
 
@@ -312,7 +314,7 @@ if HAS_TRITON:
     lse = torch.empty((B * H, SQ), device=q.device, dtype=torch.float32)
     scale = 1.0 / math.sqrt(D)
     eff_ieee = bool(use_ieee and q.dtype == torch.float32)
-    _tiny_attn_bshd_fwd_kernel[(B * H,)](
+    cast(Any, _tiny_attn_bshd_fwd_kernel)[(B * H,)](
       q,
       k,
       v,
@@ -364,7 +366,7 @@ if HAS_TRITON:
     SK = k.shape[1]
     scale = 1.0 / math.sqrt(D)
     eff_ieee = bool(use_ieee and q.dtype == torch.float32)
-    _tiny_attn_bshd_bwd_kernel[(B * H,)](
+    cast(Any, _tiny_attn_bshd_bwd_kernel)[(B * H,)](
       q,
       k,
       v,

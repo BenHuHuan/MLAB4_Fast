@@ -19,7 +19,7 @@ import json
 import math
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from mjlab.utils.cpu_runtime import bootstrap_cpu_env_before_torch
 
@@ -64,7 +64,7 @@ def _welch_ttest(a: list[float], b: list[float]) -> tuple[float, float]:
   try:
     from scipy import stats as sp_stats
 
-    res = sp_stats.ttest_ind(a, b, equal_var=False)
+    res = cast(Any, sp_stats.ttest_ind(a, b, equal_var=False))
     return float(res.statistic), float(res.pvalue)
   except Exception:
     xa, xb = np.asarray(a, dtype=np.float64), np.asarray(b, dtype=np.float64)
@@ -113,12 +113,19 @@ def run_experiment_a(bank_dir: Path) -> dict[str, Any]:
     bav = bank.gather(bank.body_ang_vel_w, gidx_cpu[:, :7], dev)
     return bp, bq, blv, bav
 
+  assert gpu_cache.body_pos_w is not None
+  assert gpu_cache.body_quat_w is not None
+  assert gpu_cache.body_lin_vel_w is not None
+  assert gpu_cache.body_ang_vel_w is not None
+  g_bp, g_bq = gpu_cache.body_pos_w, gpu_cache.body_quat_w
+  g_blv, g_bav = gpu_cache.body_lin_vel_w, gpu_cache.body_ang_vel_w
+
   def _gpu_gather():
-    bp = torch.index_select(gpu_cache.body_pos_w, 0, gidx_flat).view(n_envs, 9, 14, 3)
-    bq = torch.index_select(gpu_cache.body_quat_w, 0, gidx_flat).view(n_envs, 9, 14, 4)
+    bp = torch.index_select(g_bp, 0, gidx_flat).view(n_envs, 9, 14, 3)
+    bq = torch.index_select(g_bq, 0, gidx_flat).view(n_envs, 9, 14, 4)
     g7 = gidx_gpu[:, :7].reshape(-1)
-    blv = torch.index_select(gpu_cache.body_lin_vel_w, 0, g7).view(n_envs, 7, 14, 3)
-    bav = torch.index_select(gpu_cache.body_ang_vel_w, 0, g7).view(n_envs, 7, 14, 3)
+    blv = torch.index_select(g_blv, 0, g7).view(n_envs, 7, 14, 3)
+    bav = torch.index_select(g_bav, 0, g7).view(n_envs, 7, 14, 3)
     return bp, bq, blv, bav
 
   ms_cpu_g = _cuda_time_ms(_cpu_gather, warmup=5, iters=30)
@@ -239,6 +246,7 @@ def run_experiment_a(bank_dir: Path) -> dict[str, Any]:
     o = tiny_attn_bshd_fused_qk(qk, v, mask_last=True, use_ieee=use_ieee)
     o.backward(g)
     fwd_err = float((o.float() - ref_o).abs().max().item())
+    assert qk.grad is not None and qk32.grad is not None
     dqk_err = float((qk.grad.float() - qk32.grad).abs().max().item())
 
     def _run_triton(_qk=qk, _v=v, _g=g, _ieee=use_ieee):
@@ -320,7 +328,7 @@ def run_experiment_a(bank_dir: Path) -> dict[str, Any]:
     ppo = ZeroSyncBfmPPO(
       pol,
       ZeroSyncBfmPpoCfg(
-        precision=prec,  # type: ignore[arg-type]
+        precision=cast(Any, prec),
         use_compile=False,
         use_dual_stream=True,
         num_learning_epochs=2,
@@ -392,7 +400,7 @@ def run_experiment_b(
     f"EXPERIMENT B: End-to-End 7-Way Ablation ({model_size}, {num_envs} envs x {num_steps} steps)"
   )
   print("=" * 72)
-  configs = [
+  configs: list[tuple[str, dict[str, Any]]] = [
     (
       "A0_baseline_cpu_fp32_eager",
       dict(
@@ -481,7 +489,7 @@ def run_experiment_b(
       test_bank_dir=str(test_bank),
       num_envs=num_envs,
       use_capsule_collision=True,
-      motion_bank_mode=c["bank"],  # type: ignore[arg-type]
+      motion_bank_mode=c["bank"],
       gpu_cache_max_bytes=8 * 1024**3 if c["bank"] == "gpu_cache" else None,
     )
     env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
@@ -499,7 +507,7 @@ def run_experiment_b(
         enable_env_graph=c["env_graph"],
         use_fused_add_rmsnorm=c["rms"],
         ppo_cfg=ZeroSyncBfmPpoCfg(
-          precision=c["prec"],  # type: ignore[arg-type]
+          precision=c["prec"],
           num_learning_epochs=2,
           num_mini_batches=num_minibatches,
           use_compile=c["compile"],
@@ -524,7 +532,7 @@ def run_experiment_b(
               runner.alg.storage.commit_transition(  # type: ignore[union-attr]
                 act, brew, dones, val, lp, mu, sig
               )
-              runner._obs = nxt
+              runner._obs = cast(dict[str, torch.Tensor], nxt)
             last_v = runner.alg.evaluate(runner._obs)
             runner.alg.storage.compute_returns(last_v, 0.99, 0.95)  # type: ignore[union-attr]
           torch.cuda.synchronize()
@@ -590,7 +598,7 @@ def run_experiment_c(
   )
   print("=" * 72)
 
-  modes = [
+  modes: list[tuple[str, dict[str, Any]]] = [
     (
       "baseline_cpu_fp32",
       dict(
@@ -648,7 +656,7 @@ def run_experiment_c(
         test_bank_dir=str(bank_dir),
         num_envs=num_envs,
         use_capsule_collision=True,
-        motion_bank_mode=c["bank"],  # type: ignore[arg-type]
+        motion_bank_mode=c["bank"],
       )
       cfg.seed = seed
       env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
@@ -666,7 +674,7 @@ def run_experiment_c(
           enable_env_graph=c["env_graph"],
           use_fused_add_rmsnorm=c["rms"],
           ppo_cfg=ZeroSyncBfmPpoCfg(
-            precision=c["prec"],  # type: ignore[arg-type]
+            precision=c["prec"],
             actor_learning_rate=3e-4,
             critic_learning_rate=1e-3,
             num_learning_epochs=2,

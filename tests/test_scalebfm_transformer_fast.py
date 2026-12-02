@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -178,7 +179,9 @@ def test_async_checkpoint_worker_shm_guard_fallback(
     assert out_path.exists()
     loaded = torch.load(out_path, map_location="cpu", weights_only=False)
     assert loaded["iter"] == 7
-    assert torch.equal(loaded["weights"], payload["weights"])
+    w_ref = payload["weights"]
+    assert isinstance(w_ref, torch.Tensor)
+    assert torch.equal(loaded["weights"], w_ref)
   finally:
     worker.close()
 
@@ -272,7 +275,7 @@ def test_actor_critic_state_dependent_std_fp32_normal_under_amp() -> None:
     for amp_dtype in (torch.float16, torch.bfloat16):
       if amp_dtype == torch.bfloat16 and not torch.cuda.is_bf16_supported():
         continue
-      with torch.amp.autocast("cuda", dtype=amp_dtype):
+      with torch.autocast("cuda", dtype=amp_dtype):
         actions = policy.act(obs)
         logp = policy.get_actions_log_prob(actions)
         ent = policy.entropy
@@ -354,6 +357,7 @@ def test_triton_tiny_attn_v2_cpu_and_cuda_ieee_parity() -> None:
   v_cpu = torch.randn(B, S, H, D, requires_grad=True)
   out_cpu = tiny_attn_bshd_fused_qk(qk_cpu, v_cpu, mask_last=True)
   out_cpu.sum().backward()
+  assert qk_cpu.grad is not None
   assert torch.isfinite(out_cpu).all() and torch.isfinite(qk_cpu.grad).all()
 
   if not torch.cuda.is_available():
@@ -374,6 +378,8 @@ def test_triton_tiny_attn_v2_cpu_and_cuda_ieee_parity() -> None:
   out.backward(g)
   out_ref.backward(g)
   assert (out - out_ref).abs().max().item() < 5e-6
+  assert qk.grad is not None and qk_ref.grad is not None
+  assert v.grad is not None and v_ref.grad is not None
   assert (qk.grad - qk_ref.grad).abs().max().item() < 5e-6
   assert (v.grad - v_ref.grad).abs().max().item() < 5e-6
 
@@ -390,6 +396,8 @@ def test_triton_tiny_attn_v2_cpu_and_cuda_ieee_parity() -> None:
   out2.backward(g2)
   out2_ref.backward(g2)
   assert (out2 - out2_ref).abs().max().item() < 5e-6
+  assert q.grad is not None and q_ref.grad is not None
+  assert kv.grad is not None and kv_ref.grad is not None
   assert (q.grad - q_ref.grad).abs().max().item() < 5e-6
   assert (kv.grad - kv_ref.grad).abs().max().item() < 5e-6
 
@@ -409,6 +417,7 @@ def test_triton_persistent_add_rmsnorm_zero_atomic_determinism() -> None:
   wc = torch.randn(128, requires_grad=True)
   yc, nxc = fused_add_rms_norm(xc, rc, wc, 1e-8)
   (yc.sum() + nxc.sum()).backward()
+  assert wc.grad is not None
   assert torch.isfinite(wc.grad).all()
 
   if not torch.cuda.is_available():
@@ -423,11 +432,13 @@ def test_triton_persistent_add_rmsnorm_zero_atomic_determinism() -> None:
 
   y1, nx1 = fused_add_rms_norm(x, r, w, 1e-8)
   (y1 * gy + nx1 * gnx).sum().backward()
+  assert x.grad is not None and r.grad is not None and w.grad is not None
   dx1, dr1, dw1 = x.grad.clone(), r.grad.clone(), w.grad.clone()
 
   x.grad = r.grad = w.grad = None
   y2, nx2 = fused_add_rms_norm(x, r, w, 1e-8)
   (y2 * gy + nx2 * gnx).sum().backward()
+  assert x.grad is not None and r.grad is not None and w.grad is not None
   assert torch.equal(y1, y2)
   assert torch.equal(nx1, nx2)
   assert torch.equal(dx1, x.grad)
@@ -442,6 +453,7 @@ def test_triton_persistent_add_rmsnorm_zero_atomic_determinism() -> None:
   (y_ref * gy + nx_ref * gnx).sum().backward()
   assert (y1 - y_ref).abs().max().item() < 5e-6
   assert (nx1 - nx_ref).abs().max().item() == 0.0
+  assert xr.grad is not None and wr.grad is not None
   assert (dx1 - xr.grad).abs().max().item() < 5e-6
   assert (dw1 - wr.grad).abs().max().item() < 5e-5
 
@@ -459,12 +471,14 @@ def test_gpu_motion_bank_cache_full_and_2bank_async_rotation(tmp_path: Path) -> 
 
   full_cache = GpuMotionBankCache(bank, dev)
   assert full_cache.is_full_bank is True
+  assert full_cache.body_pos_w is not None
   assert torch.equal(full_cache.body_pos_w.cpu(), bank.body_pos_w)
   assert torch.equal(full_cache.joint_pos.cpu(), bank.joint_pos)
 
   half_budget = int(bank.total_bytes * 0.40)
   sharded = GpuMotionBankCache(bank, dev, max_vram_bytes=half_budget, chunk_clips=4)
   assert sharded.is_full_bank is False
+  assert sharded.body_pos_w is not None
   ptrs_before = (
     sharded.joint_pos.data_ptr(),
     sharded.body_pos_w.data_ptr(),
@@ -479,6 +493,7 @@ def test_gpu_motion_bank_cache_full_and_2bank_async_rotation(tmp_path: Path) -> 
   assert sharded.try_swap_prefetched_half() is True
   assert sharded.rotations_completed == 1
 
+  assert sharded.body_pos_w is not None
   ptrs_after = (
     sharded.joint_pos.data_ptr(),
     sharded.body_pos_w.data_ptr(),
@@ -515,7 +530,7 @@ def test_zero_sync_bfm_ppo_dual_stream_parity_precisions_and_nan_guard() -> None
     ppo_s = ZeroSyncBfmPPO(
       p1,
       ZeroSyncBfmPpoCfg(
-        precision=prec,  # type: ignore[arg-type]
+        precision=prec,
         use_compile=False,
         use_dual_stream=False,
         num_learning_epochs=1,
@@ -526,7 +541,7 @@ def test_zero_sync_bfm_ppo_dual_stream_parity_precisions_and_nan_guard() -> None
     ppo_d = ZeroSyncBfmPPO(
       p2,
       ZeroSyncBfmPpoCfg(
-        precision=prec,  # type: ignore[arg-type]
+        precision=prec,
         use_compile=False,
         use_dual_stream=True,
         num_learning_epochs=1,
@@ -918,10 +933,10 @@ def test_zero_sync_bfm_ppo_act_inference_precision_and_scaler_roundtrip() -> Non
   assert ppo2.actor_scaler.get_scale() == 4096.0
 
 
-def _gloo_ddp_worker(rank: int, world_size: int, port: int) -> None:
+def _gloo_ddp_worker(rank: int, world_size: int, store_path: str) -> None:
   import os
 
-  import torch.distributed as dist
+  import torch.distributed as _torch_dist
 
   from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
   from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
@@ -929,9 +944,13 @@ def _gloo_ddp_worker(rank: int, world_size: int, port: int) -> None:
     ZeroSyncBfmPpoCfg,
   )
 
-  os.environ["MASTER_ADDR"] = "127.0.0.1"
-  os.environ["MASTER_PORT"] = str(port)
-  dist.init_process_group("gloo", rank=rank, world_size=world_size)
+  dist: Any = cast(Any, _torch_dist)
+  torch.set_num_threads(1)
+  if Path("/sys/class/net/lo").exists():
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+  dist.init_process_group(
+    "gloo", init_method=f"file://{store_path}", rank=rank, world_size=world_size
+  )
   try:
     torch.manual_seed(100 + rank)
     obs = _make_dummy_obs(8, torch.device("cpu"))
@@ -976,22 +995,25 @@ def _gloo_ddp_worker(rank: int, world_size: int, port: int) -> None:
     dist.destroy_process_group()
 
 
-def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity() -> None:
+def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity(tmp_path: Path) -> None:
   """Verify real 2-rank torch.distributed Gloo DDP weight broadcast, grad & metric sync."""
-  import socket
+  import torch.distributed as _torch_dist
+  from torch.multiprocessing.spawn import spawn
 
-  import torch.multiprocessing as mp
-
-  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-    s.bind(("127.0.0.1", 0))
-    port = int(s.getsockname()[1])
-  mp.spawn(_gloo_ddp_worker, args=(2, port), nprocs=2, join=True)
+  dist: Any = cast(Any, _torch_dist)
+  if not (dist.is_available() and dist.is_gloo_available()):
+    pytest.skip("torch.distributed Gloo backend unavailable")
+  store_path = str(tmp_path / "gloo_ddp_store")
+  spawn(_gloo_ddp_worker, args=(2, store_path), nprocs=2, join=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_swiglu_fp16_high_activation_no_overflow_and_bf16_residual_dtype() -> None:
   """Regression: >100k SwiGLU outputs must not overflow FP16, and BF16 must keep BF16 residual."""
-  from mjlab.tasks.scalebfm.rl.humanoid_transformer import HumanoidTransformer
+  from mjlab.tasks.scalebfm.rl.humanoid_transformer import (
+    HumanoidTransformer,
+    HumanoidTransformerBlock,
+  )
   from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import _precision_context
 
   dev = torch.device("cuda:0")
@@ -1007,8 +1029,10 @@ def test_swiglu_fp16_high_activation_no_overflow_and_bf16_residual_dtype() -> No
   ).to(dev)
   model.init_weights()
   # Reproduce trained Critic weights where gate_up (~200) -> silu*v (~20k) -> output (~120k > 65,504).
+  last_blk = model.transformer_blocks[-1]
+  assert isinstance(last_blk, HumanoidTransformerBlock)
   with torch.no_grad():
-    last_ff = model.transformer_blocks[-1].feed_forward
+    last_ff = last_blk.feed_forward
     last_ff.gate_up.weight.fill_(15.0)
     last_ff.output.weight.fill_(0.08)
     model.projection_head.weight.fill_(0.01)
@@ -1028,7 +1052,7 @@ def test_swiglu_fp16_high_activation_no_overflow_and_bf16_residual_dtype() -> No
   def _hook_blk0(_m, inp, _out):
     blk0_dtype_fp16.append(inp[0].dtype)
 
-  h1 = model.transformer_blocks[-1].feed_forward.output.register_forward_hook(_hook_ff)
+  h1 = last_blk.feed_forward.output.register_forward_hook(_hook_ff)
   h2 = model.transformer_blocks[0].register_forward_hook(_hook_blk0)
   with _precision_context("fp16", dev):
     out_fp16 = model(prop, act, task)

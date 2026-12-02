@@ -5,10 +5,10 @@ from __future__ import annotations
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import torch
-import torch.distributed as dist
+import torch.distributed as _torch_dist
 from torch.utils.tensorboard import SummaryWriter
 
 from mjlab.envs import ManagerBasedRlEnv
@@ -17,6 +17,12 @@ from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransfor
 from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import ZeroSyncBfmPPO, ZeroSyncBfmPpoCfg
 from mjlab.utils.async_io import AsyncCheckpointWorker, BatchedAsyncLogWriter
 from mjlab.utils.cpu_runtime import apply_cpu_execution_plan, partition_server_cpus
+
+dist: Any = _torch_dist
+
+
+def _as_tensor_obs(obs: Any) -> dict[str, torch.Tensor]:
+  return cast(dict[str, torch.Tensor], obs)
 
 
 def _clean_wrapper_key(key: str) -> str:
@@ -108,10 +114,11 @@ class ScaleBfmRunner:
     else:
       self.step_opt_report = {}
 
-    obs, _ = self.env.reset()
+    obs_raw, _ = self.env.reset()
+    obs = _as_tensor_obs(obs_raw)
     num_actions = int(self.env.action_manager.total_action_dim)
 
-    _ARCH_PRESETS = {
+    _ARCH_PRESETS: dict[str, dict[str, Any]] = {
       "s": dict(embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2),
       "m": dict(embedding_dim=256, num_heads=4, ff_dim=256, num_layers=4),
       "l": dict(embedding_dim=256, num_heads=4, ff_dim=256, num_layers=6),
@@ -289,7 +296,8 @@ class ScaleBfmRunner:
           continue
         mode_idx = cmd.mode_names.index(mode_name)
         cmd.set_eval_mode(True, use_test_set=True, fixed_mode_index=mode_idx)
-        obs, _ = self.env.reset()
+        obs_raw, _ = self.env.reset()
+        obs = _as_tensor_obs(obs_raw)
         mega_graph = getattr(self.env, "_mega_step_graph", None)
         if mega_graph is not None:
           mega_graph.begin_iteration(max_steps)
@@ -297,7 +305,8 @@ class ScaleBfmRunner:
         err_rel_acc = torch.zeros((), device=self.device, dtype=torch.float64)
         for _ in range(max_steps):
           actions = self.alg.act_inference(obs)
-          obs, _, _, _, _ = self.env.step(actions)
+          obs_raw, _, _, _, _ = self.env.step(actions)
+          obs = _as_tensor_obs(obs_raw)
           err_g_acc += torch.nanmean(cmd.metrics["error_body_pos_g"]).to(torch.float64)
           err_rel_acc += torch.nanmean(cmd.metrics["error_body_pos_relative"]).to(
             torch.float64
@@ -309,7 +318,8 @@ class ScaleBfmRunner:
         results[f"eval/{mode_name}_error_body_pos_rel"] = mean_rel
     finally:
       cmd.set_eval_mode(False, use_test_set=False, fixed_mode_index=None)
-      self._obs, _ = self.env.reset()
+      obs_raw, _ = self.env.reset()
+      self._obs = _as_tensor_obs(obs_raw)
       self.policy.train()
     return results
 
@@ -333,7 +343,8 @@ class ScaleBfmRunner:
             actions, values, logp, mu, sigma = self.alg.act(self._obs)
             # Stage pre-step obs BEFORE env.step() so EnvFullStepGraph in-place mutations never clobber obs!
             self.alg.storage.stage_obs(self._obs)  # type: ignore[union-attr]
-            next_obs, rewards, terminated, truncated, _ = self.env.step(actions)
+            next_obs_raw, rewards, terminated, truncated, _ = self.env.step(actions)
+            next_obs = _as_tensor_obs(next_obs_raw)
             dones = (terminated | truncated).to(torch.uint8)
             # Use torch.where so a non-finite value on a non-truncated step cannot produce NaN*0.0=NaN.
             bootstrapped_rew = torch.where(

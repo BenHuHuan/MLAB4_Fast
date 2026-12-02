@@ -15,12 +15,13 @@ import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import torch
-import torch.distributed as dist
+import torch.distributed as _torch_dist
 import torch.nn as nn
 import torch.optim as optim
+from torch.amp.grad_scaler import GradScaler
 from torch.distributed.algorithms.ddp_comm_hooks import default_hooks as ddp_hooks
 from torch.nn.parallel import DistributedDataParallel as DDP
 
@@ -30,6 +31,7 @@ from mjlab.rl.zero_sync_ppo import (
 )
 from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
 
+dist: Any = _torch_dist
 PrecisionMode = Literal["fp32", "tf32", "fp16", "bf16"]
 
 _LOG_SQRT_2PI = 0.5 * math.log(2.0 * math.pi)
@@ -103,10 +105,10 @@ def _tf32_scope(precision: PrecisionMode, device: torch.device) -> Iterator[None
 
 def _amp_autocast(precision: PrecisionMode, device: torch.device):
   if device.type == "cuda" and precision == "fp16":
-    return torch.amp.autocast("cuda", dtype=torch.float16, enabled=True)
+    return torch.autocast("cuda", dtype=torch.float16, enabled=True)
   if device.type == "cuda" and precision == "bf16":
-    return torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=True)
-  return torch.amp.autocast("cuda", enabled=False)
+    return torch.autocast("cuda", dtype=torch.bfloat16, enabled=True)
+  return torch.autocast("cuda", enabled=False)
 
 
 @contextmanager
@@ -522,15 +524,21 @@ class ZeroSyncBfmPPO:
     self.compile_mode = resolve_compile_mode(cfg.compile_mode, self.device)
 
     if cfg.use_compile and self.is_cuda:
-      self.policy.actor = torch.compile(self.policy.actor, mode=self.compile_mode)  # type: ignore[assignment]
-      self.policy.critic = torch.compile(self.policy.critic, mode=self.compile_mode)  # type: ignore[assignment]
-      self.policy.actor_task_embedder = torch.compile(
-        self.policy.actor_task_embedder, mode=self.compile_mode
-      )  # type: ignore[assignment]
-      self.policy.critic_task_embedder = torch.compile(
-        self.policy.critic_task_embedder, mode=self.compile_mode
-      )  # type: ignore[assignment]
-      self._ppo_actor_loss_fn = torch.compile(analytical_ppo_actor_loss, mode="default")
+      self.policy.actor = cast(
+        Any, torch.compile(self.policy.actor, mode=self.compile_mode)
+      )
+      self.policy.critic = cast(
+        Any, torch.compile(self.policy.critic, mode=self.compile_mode)
+      )
+      self.policy.actor_task_embedder = cast(
+        Any, torch.compile(self.policy.actor_task_embedder, mode=self.compile_mode)
+      )
+      self.policy.critic_task_embedder = cast(
+        Any, torch.compile(self.policy.critic_task_embedder, mode=self.compile_mode)
+      )
+      self._ppo_actor_loss_fn = cast(
+        Any, torch.compile(analytical_ppo_actor_loss, mode="default")
+      )
     else:
       self._ppo_actor_loss_fn = analytical_ppo_actor_loss
 
@@ -611,8 +619,8 @@ class ZeroSyncBfmPPO:
 
     # Separate zero-sync GradScalers for fp16 (independent streams for L5!).
     use_scaler = self.is_cuda and self.precision == "fp16"
-    self.actor_scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
-    self.critic_scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+    self.actor_scaler = GradScaler("cuda", enabled=use_scaler)
+    self.critic_scaler = GradScaler("cuda", enabled=use_scaler)
 
     # Optional dual-stream Actor/Critic overlap (disabled by default & under DDP).
     self.use_dual_stream = bool(
@@ -735,9 +743,7 @@ class ZeroSyncBfmPPO:
       return self.policy.evaluate(obs).float()
 
   @staticmethod
-  def _clamp_scaler_min_scale(
-    scaler: torch.amp.GradScaler, min_scale: float = 1.0
-  ) -> None:
+  def _clamp_scaler_min_scale(scaler: GradScaler, min_scale: float = 1.0) -> None:
     """Prevent FP32 GradScaler._scale underflow to 0.0 (inv_scale=+Inf -> NaN weights)."""
     scale_t = getattr(scaler, "_scale", None)
     if scale_t is not None:

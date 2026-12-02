@@ -18,7 +18,7 @@ import json
 import tempfile
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import torch
@@ -168,6 +168,8 @@ def run_verification(
   g = torch.randn_like(out)
   out.backward(g)
   out_ref.backward(g)
+  assert qk.grad is not None and qk_ref.grad is not None
+  assert v.grad is not None and v_ref.grad is not None
   attn_err = {
     "fused_qk_fwd_max_err": float((out - out_ref).abs().max().item()),
     "fused_qk_dqk_max_err": float((qk.grad - qk_ref.grad).abs().max().item()),
@@ -188,6 +190,7 @@ def run_verification(
   g_ca = torch.randn_like(out_ca)
   out_ca.backward(g_ca)
   out_ca_r.backward(g_ca)
+  assert kv_ca.grad is not None and kv_ca_r.grad is not None
   attn_err["fused_kv_fwd_max_err"] = float((out_ca - out_ca_r).abs().max().item())
   attn_err["fused_kv_dkv_max_err"] = float(
     (kv_ca.grad - kv_ca_r.grad).abs().max().item()
@@ -201,16 +204,19 @@ def run_verification(
   gy, gnx = torch.randn_like(x), torch.randn_like(x)
   y1, nx1 = fused_add_rms_norm(x, r, w, 1e-8)
   (y1 * gy + nx1 * gnx).sum().backward()
+  assert w.grad is not None
   dw1 = w.grad.clone()
   x.grad = r.grad = w.grad = None
   y2, nx2 = fused_add_rms_norm(x, r, w, 1e-8)
   (y2 * gy + nx2 * gnx).sum().backward()
+  assert w.grad is not None
   assert torch.equal(y1, y2) and torch.equal(dw1, w.grad)
   xr = x.detach().clone().requires_grad_(True)
   rr = r.detach().clone().requires_grad_(True)
   wr = w.detach().clone().requires_grad_(True)
   y_ref = F.rms_norm(xr + rr, (512,), wr, 1e-8)
   (y_ref * gy + (xr + rr) * gnx).sum().backward()
+  assert wr.grad is not None
   results["checks"]["add_rmsnorm_fp32"] = {
     "fwd_max_err": float((y1 - y_ref).abs().max().item()),
     "dw_max_err": float((dw1 - wr.grad).abs().max().item()),
@@ -237,11 +243,13 @@ def run_verification(
       sharded = GpuMotionBankCache(
         bank, dev, max_vram_bytes=int(bank.total_bytes * 0.40), chunk_clips=4
       )
+      assert sharded.body_pos_w is not None
       ptr0 = sharded.body_pos_w.data_ptr()
       mids = torch.multinomial(sharded.sampling_weights, 32, replacement=True)
       assert sharded.start_async_prefetch(mids)
       sharded.wait_prefetch()
       assert sharded.try_swap_prefetched_half()
+      assert sharded.body_pos_w is not None
       assert sharded.body_pos_w.data_ptr() == ptr0
       results["checks"]["gpu_motion_bank_cache"] = {
         "auto_budget_for_97gib_bank_gb": round(budget_97g / (1024**3), 2),
@@ -251,7 +259,7 @@ def run_verification(
 
     orig_shm_fn = aio_mod._get_shm_free_bytes
     try:
-      aio_mod._get_shm_free_bytes = lambda _p="/dev/shm": 4096  # type: ignore[assignment]
+      aio_mod._get_shm_free_bytes = lambda _p="/dev/shm": 4096
       worker = AsyncCheckpointWorker(initial_shm_bytes=1024 * 1024)
       try:
         ckpt_file = td_p / "shm_test.pt"
@@ -265,7 +273,7 @@ def run_verification(
     results["checks"]["shm_guard_fallback"] = True
 
   # 4. ZeroSyncBfmPPO precision + dual-stream micro-benchmark
-  presets = {
+  presets: dict[str, dict[str, Any]] = {
     "s": dict(embedding_dim=128, num_heads=2, ff_dim=128, num_layers=2),
     "m": dict(embedding_dim=256, num_heads=4, ff_dim=256, num_layers=4),
     "xl": dict(embedding_dim=384, num_heads=6, ff_dim=384, num_layers=6),
@@ -292,7 +300,7 @@ def run_verification(
       ppo = ZeroSyncBfmPPO(
         policy,
         ZeroSyncBfmPpoCfg(
-          precision=prec,  # type: ignore[arg-type]
+          precision=cast(Any, prec),
           use_compile=False,
           use_dual_stream=dual,
           num_learning_epochs=1,
@@ -301,9 +309,10 @@ def run_verification(
         dev,
       )
       ppo.init_storage(batch_size, 4, obs, 29)
+      assert ppo.storage is not None
       for _ in range(4):
         act, val, lp, mu, sig = ppo.act(obs)
-        ppo.storage.add_transitions(  # type: ignore[union-attr]
+        ppo.storage.add_transitions(
           obs,
           act,
           torch.randn(batch_size, device=dev),
@@ -313,11 +322,11 @@ def run_verification(
           mu,
           sig,
         )
-      ppo.storage.compute_returns(ppo.evaluate(obs), 0.99, 0.95)  # type: ignore[union-attr]
+      ppo.storage.compute_returns(ppo.evaluate(obs), 0.99, 0.95)
       _ = ppo.update()
       for _ in range(4):
         act, val, lp, mu, sig = ppo.act(obs)
-        ppo.storage.add_transitions(  # type: ignore[union-attr]
+        ppo.storage.add_transitions(
           obs,
           act,
           torch.randn(batch_size, device=dev),
@@ -327,7 +336,7 @@ def run_verification(
           mu,
           sig,
         )
-      ppo.storage.compute_returns(ppo.evaluate(obs), 0.99, 0.95)  # type: ignore[union-attr]
+      ppo.storage.compute_returns(ppo.evaluate(obs), 0.99, 0.95)
       if has_cuda:
         torch.cuda.synchronize(dev)
       t0 = time.perf_counter()

@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import os
-import socket
 from pathlib import Path
+from typing import Any
 from unittest import mock
 
 import pytest
 import torch
-import torch.distributed as dist
-import torch.multiprocessing as mp
+import torch.distributed as _torch_dist
 import torch.nn.functional as F
 from torch.distributions import Normal
+from torch.multiprocessing.spawn import spawn
 
 from mjlab.tasks.scalebfm.rl.actor_critic_bfm import ActorCriticHumanoidTransformer
 from mjlab.tasks.scalebfm.rl.humanoid_transformer import (
@@ -41,6 +41,8 @@ from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import (
   analytical_ppo_actor_loss,
   resolve_compile_mode,
 )
+
+dist: Any = _torch_dist
 
 
 def _make_obs(B: int, device: torch.device) -> dict[str, torch.Tensor]:
@@ -81,6 +83,9 @@ def test_a3a_fused_add_rmsnorm_rope_cpu_fallback_exact() -> None:
   assert (xn - xn_ref).abs().max().item() < 1e-6
   assert (xr - xr_ref).abs().max().item() < 1e-6
   assert (nx - nx_ref).abs().max().item() == 0.0
+  assert x.grad is not None and x_ref.grad is not None
+  assert r.grad is not None and r_ref.grad is not None
+  assert w.grad is not None and w_ref.grad is not None
   assert (x.grad - x_ref.grad).abs().max().item() < 1e-5
   assert (r.grad - r_ref.grad).abs().max().item() < 1e-5
   assert (w.grad - w_ref.grad).abs().max().item() < 1e-5
@@ -114,6 +119,9 @@ def test_a3a_fused_add_rmsnorm_rope_cuda_parity_and_fp32_residual_fallback() -> 
   assert (xn - xn_ref).abs().max().item() < 1e-5
   assert (xr - xr_ref).abs().max().item() < 1e-5
   assert (nx - nx_ref).abs().max().item() == 0.0
+  assert x.grad is not None and x_ref.grad is not None
+  assert r.grad is not None and r_ref.grad is not None
+  assert w.grad is not None and w_ref.grad is not None
   assert (x.grad - x_ref.grad).abs().max().item() < 1e-5
   assert (r.grad - r_ref.grad).abs().max().item() < 1e-5
   assert (w.grad - w_ref.grad).abs().max().item() < 1e-4
@@ -254,6 +262,8 @@ def test_a3b_tiny_attn_v3_no_out_saved_and_strict_parity() -> None:
     (out * do).sum().backward()
     (out_r * do).sum().backward()
     assert (out - out_r).abs().max().item() < tol
+    assert qk.grad is not None and qk_r.grad is not None
+    assert v.grad is not None and v_r.grad is not None
     assert (qk.grad - qk_r.grad).abs().max().item() < tol
     assert (v.grad - v_r.grad).abs().max().item() < tol
 
@@ -389,6 +399,8 @@ def test_a3d_analytical_ppo_actor_loss_exact_fp32_parity() -> None:
   assert abs(surr.item() - surr_r.item()) < 1e-6
   assert abs(ent.item() - ent_r.item()) < 1e-5
   assert abs(kl.item() - kl_r.item()) < 1e-5
+  assert mean.grad is not None and mean_r.grad is not None
+  assert std.grad is not None and std_r.grad is not None
   assert (mean.grad - mean_r.grad).abs().max().item() < 1e-6
   assert (std.grad - std_r.grad).abs().max().item() < 1e-5
 
@@ -413,10 +425,13 @@ def test_a1_compile_mode_resolution_and_defaults() -> None:
     )
 
 
-def _ddp_bucket_worker(rank: int, world_size: int, port: int) -> None:
-  os.environ["MASTER_ADDR"] = "127.0.0.1"
-  os.environ["MASTER_PORT"] = str(port)
-  dist.init_process_group("gloo", rank=rank, world_size=world_size)
+def _ddp_bucket_worker(rank: int, world_size: int, store_path: str) -> None:
+  torch.set_num_threads(1)
+  if Path("/sys/class/net/lo").exists():
+    os.environ["GLOO_SOCKET_IFNAME"] = "lo"
+  dist.init_process_group(
+    "gloo", init_method=f"file://{store_path}", rank=rank, world_size=world_size
+  )
   try:
     torch.manual_seed(500 + rank)
     obs = _make_obs(8, torch.device("cpu"))
@@ -468,7 +483,7 @@ def _ddp_bucket_worker(rank: int, world_size: int, port: int) -> None:
     dist.destroy_process_group()
 
 
-def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap() -> None:
+def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap(tmp_path: Path) -> None:
   """C1-Strict: 2-rank bucketed DDP grad/weight/global-adv/LR parity + wrapper key unwrapping."""
   # Verify .module. and ._orig_mod. key unwrapping
   obs = _make_obs(4, torch.device("cpu"))
@@ -484,7 +499,7 @@ def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap() -> None:
   adapted = _adapt_state_dict_for_module(pol, wrapped_sd)
   pol.load_state_dict(adapted, strict=True)
 
-  with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-    s.bind(("127.0.0.1", 0))
-    port = int(s.getsockname()[1])
-  mp.spawn(_ddp_bucket_worker, args=(2, port), nprocs=2, join=True)
+  if not (dist.is_available() and dist.is_gloo_available()):
+    pytest.skip("torch.distributed Gloo backend unavailable")
+  store_path = str(tmp_path / "ddp_bucket_store")
+  spawn(_ddp_bucket_worker, args=(2, store_path), nprocs=2, join=True)

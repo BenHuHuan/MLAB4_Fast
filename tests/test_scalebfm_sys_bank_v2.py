@@ -34,6 +34,8 @@ from mjlab.tasks.scalebfm.data.memmap_bank import (
   _resolve_gpu_bank_storage_dtype,
 )
 from mjlab.tasks.scalebfm.mdp.commands import (
+  BfmMotionCommand,
+  BfmMotionCommandCfg,
   _compute_union_task_obs_eager,
   _get_union_task_obs_fn,
 )
@@ -456,6 +458,7 @@ def test_a2_gpu_adaptive_sampling_and_multisig_env_graph(tmp_path: Path) -> None
     assert env._mega_step_graph is not None
     mg = env._mega_step_graph
     cmd = env.command_manager.get_term("motion")
+    assert isinstance(cmd, BfmMotionCommand)
     assert cmd._train_gpu_cache is not None
     assert cmd._train_gpu_cache.storage_dtype == "hybrid_fp16"
 
@@ -540,3 +543,317 @@ def test_a2_gpu_adaptive_sampling_and_multisig_env_graph(tmp_path: Path) -> None
     assert mg.graph_cache_hits == 4
   finally:
     env.close()
+
+
+def _make_smooth_upright_bank(
+  bank_dir: Path,
+  *,
+  num_motions: int = 16,
+  clip_len: int = 128,
+  num_joints: int = 29,
+  num_bodies: int = 14,
+) -> Path:
+  """Create a smooth, non-penetrating upright synthetic bank for bit-exact step parity."""
+  from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
+    TIANGONG3_29DOF_BODY_NAMES,
+  )
+
+  bank_dir.mkdir(parents=True, exist_ok=True)
+  tf = num_motions * clip_len
+  t = np.linspace(0.0, 2.0 * np.pi, clip_len, dtype=np.float32)
+
+  jp = np.zeros((tf, num_joints), dtype=np.float32)
+  jv = np.zeros((tf, num_joints), dtype=np.float32)
+  bp = np.zeros((tf, num_bodies, 3), dtype=np.float32)
+  bq = np.zeros((tf, num_bodies, 4), dtype=np.float32)
+  bq[..., 0] = 1.0
+  blv = np.zeros((tf, num_bodies, 3), dtype=np.float32)
+  bav = np.zeros((tf, num_bodies, 3), dtype=np.float32)
+
+  for m in range(num_motions):
+    s = m * clip_len
+    e = s + clip_len
+    phase = t[:, None] + 0.25 * float(m)
+    j_scale = np.linspace(0.05, 0.15, num_joints, dtype=np.float32)[None, :]
+    jp[s:e] = j_scale * np.sin(phase)
+    jv[s:e] = j_scale * np.cos(phase) * 0.5
+    b_off = np.linspace(0.0, 0.25, num_bodies, dtype=np.float32)[None, :]
+    bp[s:e, :, 0] = 0.3 * np.sin(t[:, None] + 0.2 * float(m)) + 0.1 * float(m)
+    bp[s:e, :, 1] = 0.2 * np.cos(t[:, None] + 0.15 * float(m))
+    bp[s:e, :, 2] = 1.45 + b_off + 0.05 * np.sin(t[:, None])
+    blv[s:e, :, 0] = 0.3 * np.cos(t[:, None] + 0.2 * float(m))
+    blv[s:e, :, 1] = -0.2 * np.sin(t[:, None] + 0.15 * float(m))
+
+  jp.tofile(bank_dir / "joint_pos.bin")
+  jv.tofile(bank_dir / "joint_vel.bin")
+  bp.tofile(bank_dir / "body_pos_w.bin")
+  bq.tofile(bank_dir / "body_quat_w.bin")
+  blv.tofile(bank_dir / "body_lin_vel_w.bin")
+  bav.tofile(bank_dir / "body_ang_vel_w.bin")
+
+  joint_names = [
+    "hip_pitch_l_joint",
+    "hip_roll_l_joint",
+    "hip_yaw_l_joint",
+    "knee_pitch_l_joint",
+    "ankle_pitch_l_joint",
+    "ankle_roll_l_joint",
+    "hip_pitch_r_joint",
+    "hip_roll_r_joint",
+    "hip_yaw_r_joint",
+    "knee_pitch_r_joint",
+    "ankle_pitch_r_joint",
+    "ankle_roll_r_joint",
+    "waist_yaw_joint",
+    "waist_roll_joint",
+    "waist_pitch_joint",
+    "shoulder_pitch_l_joint",
+    "shoulder_roll_l_joint",
+    "shoulder_yaw_l_joint",
+    "elbow_pitch_l_joint",
+    "elbow_yaw_l_joint",
+    "wrist_pitch_l_joint",
+    "wrist_roll_l_joint",
+    "shoulder_pitch_r_joint",
+    "shoulder_roll_r_joint",
+    "shoulder_yaw_r_joint",
+    "elbow_pitch_r_joint",
+    "elbow_yaw_r_joint",
+    "wrist_pitch_r_joint",
+    "wrist_roll_r_joint",
+  ]
+  meta = {
+    "fps": 50.0,
+    "num_frames": tf,
+    "num_motions": num_motions,
+    "num_joints": num_joints,
+    "num_bodies": num_bodies,
+    "joint_names": joint_names[:num_joints],
+    "body_names": list(TIANGONG3_29DOF_BODY_NAMES[:num_bodies]),
+    "clip_names": [f"clip_{i:04d}" for i in range(num_motions)],
+    "offsets": [i * clip_len for i in range(num_motions)],
+    "lengths": [clip_len for _ in range(num_motions)],
+  }
+  (bank_dir / "meta.json").write_text(json.dumps(meta))
+  return bank_dir
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a2_multisig_env_graph_bitexact_parity_across_cache_hits(
+  tmp_path: Path,
+) -> None:
+  """Strict bit-exact parity: EnvFullStepGraph vs eager across train/eval0/eval1 cache hits.
+
+  Reproduces the exact iter-200 evaluate_modes() -> iter-201 train cache-hit flow that
+  previously froze env.obs_buf at t=0 reset tensors, plus same-signature reset() replay.
+  """
+  from mjlab.envs import ManagerBasedRlEnv
+
+  train_dir = _make_smooth_upright_bank(
+    tmp_path / "parity_train", num_motions=16, clip_len=128
+  )
+  test_dir = _make_smooth_upright_bank(
+    tmp_path / "parity_test", num_motions=8, clip_len=128
+  )
+
+  def _make_det_cfg():
+    cfg = make_tiangong3_scalebfm_env_cfg(
+      train_bank_dir=str(train_dir),
+      test_bank_dir=str(test_dir),
+      num_envs=16,
+      play=True,  # disables observation noise & random interval pushes for bit-exact check
+      motion_bank_mode="gpu_cache",
+      motion_bank_dtype="fp32",
+    )
+    cfg.episode_length_s = 10.0
+    # Zero reset perturbations & high termination threshold so RNG never diverges mid-rollout.
+    cmd_cfg = cfg.commands["motion"]
+    assert isinstance(cmd_cfg, BfmMotionCommandCfg)
+    cmd_cfg.pose_range = {
+      k: (0.0, 0.0) for k in ("x", "y", "z", "roll", "pitch", "yaw")
+    }
+    cmd_cfg.velocity_range = {
+      k: (0.0, 0.0) for k in ("x", "y", "z", "roll", "pitch", "yaw")
+    }
+    cmd_cfg.joint_position_range = (0.0, 0.0)
+    cfg.terminations["body_pos"].params["threshold"] = 1e6
+    return cfg
+
+  torch.manual_seed(42)
+  env_graph = ManagerBasedRlEnv(cfg=_make_det_cfg(), device="cuda:0")
+  torch.manual_seed(42)
+  env_eager = ManagerBasedRlEnv(cfg=_make_det_cfg(), device="cuda:0")
+  try:
+    report = env_graph.enable_fp32_step_optimizations(
+      mega_graph_mode="env", reset_pool_mode="off"
+    )
+    assert report["mega_step_graph"] is True
+    # Apply identical non-graph FP32 step optimizations to env_eager so we isolate EnvFullStepGraph 1:1.
+    env_eager.enable_fp32_step_optimizations(
+      mega_graph_mode="off", reset_pool_mode="off"
+    )
+    assert env_graph._mega_step_graph is not None
+    mg = env_graph._mega_step_graph
+
+    cmd_g = env_graph.command_manager.get_term("motion")
+    cmd_e = env_eager.command_manager.get_term("motion")
+    assert isinstance(cmd_g, BfmMotionCommand)
+    assert isinstance(cmd_e, BfmMotionCommand)
+
+    def _sync_reset(
+      seed: int,
+    ) -> tuple[dict[str, torch.Tensor], dict[str, torch.Tensor]]:
+      torch.manual_seed(seed)
+      og, _ = env_graph.reset()
+      torch.manual_seed(seed)
+      oe, _ = env_eager.reset()
+      # Keep start frames well away from clip end so motion_time_out never fires mid-phase.
+      cmd_e.time_steps.clamp_(max=32)
+      cmd_e._refresh_current_step_gpu()
+      cmd_g.motion_ids.copy_(cmd_e.motion_ids)
+      cmd_g.time_steps.copy_(cmd_e.time_steps)
+      cmd_g._mode_ids.copy_(cmd_e._mode_ids)
+      cmd_g._mode.copy_(cmd_e._mode)
+      cmd_g._rand_timestep.copy_(cmd_e._rand_timestep)
+      cmd_g._refresh_current_step_gpu()
+      og_t = {k: v for k, v in og.items() if isinstance(v, torch.Tensor)}
+      oe_t = {k: v for k, v in oe.items() if isinstance(v, torch.Tensor)}
+      return og_t, oe_t
+
+    def _run_phase(
+      phase_name: str,
+      n_steps: int,
+      seed: int,
+      *,
+      evaluating: bool,
+      use_test_set: bool,
+      fixed_mode_index: int | None,
+    ) -> None:
+      cmd_g.set_eval_mode(
+        evaluating, use_test_set=use_test_set, fixed_mode_index=fixed_mode_index
+      )
+      cmd_e.set_eval_mode(
+        evaluating, use_test_set=use_test_set, fixed_mode_index=fixed_mode_index
+      )
+      prev_og, _ = _sync_reset(seed)
+      prev_policy = prev_og["policy"].clone()
+      prev_task = prev_og["policy_task"].clone()
+      obs_changed_steps = 0
+      task_changed_steps = 0
+
+      for s in range(n_steps):
+        # Smooth non-zero per-step action so robot kinematics evolve on every step.
+        act = torch.full(
+          (env_graph.num_envs, env_graph.action_manager.total_action_dim),
+          0.15 * float((s % 5) - 2),
+          device=env_graph.device,
+          dtype=torch.float32,
+        )
+        og, rg, tg, trg, _ = env_graph.step(act)
+        oe, re, te, tre, _ = env_eager.step(act)
+
+        for k, ve in oe.items():
+          vg = og[k]
+          assert isinstance(vg, torch.Tensor) and isinstance(ve, torch.Tensor)
+          diff = (vg - ve).abs().max().item()
+          assert diff < 1e-5, (
+            f"[{phase_name} step {s}] obs[{k!r}] diverged from eager: max_diff={diff:.3e}"
+          )
+        rew_diff = (rg - re).abs().max().item()
+        assert rew_diff < 1e-5, f"[{phase_name} step {s}] rew diff={rew_diff:.3e}"
+        assert torch.equal(tg, te), f"[{phase_name} step {s}] terminated mismatch"
+        assert torch.equal(trg, tre), f"[{phase_name} step {s}] truncated mismatch"
+        err_g_diff = (
+          (cmd_g.metrics["error_body_pos_g"] - cmd_e.metrics["error_body_pos_g"])
+          .abs()
+          .max()
+          .item()
+        )
+        assert err_g_diff < 1e-5, (
+          f"[{phase_name} step {s}] error_body_pos_g diff={err_g_diff:.3e}"
+        )
+
+        cur_policy = og["policy"]
+        cur_task = og["policy_task"]
+        assert isinstance(cur_policy, torch.Tensor) and isinstance(
+          cur_task, torch.Tensor
+        )
+        if not torch.equal(cur_policy, prev_policy):
+          obs_changed_steps += 1
+        if not torch.equal(cur_task, prev_task):
+          task_changed_steps += 1
+        prev_policy = cur_policy.clone()
+        prev_task = cur_task.clone()
+
+      assert obs_changed_steps == n_steps, (
+        f"[{phase_name}] obs[policy] froze! changed on {obs_changed_steps}/{n_steps} steps"
+      )
+      assert task_changed_steps == n_steps, (
+        f"[{phase_name}] obs[policy_task] froze! changed on {task_changed_steps}/{n_steps} steps"
+      )
+
+    # 1. Train (capture #1)
+    _run_phase(
+      "train_1",
+      5,
+      seed=101,
+      evaluating=False,
+      use_test_set=False,
+      fixed_mode_index=None,
+    )
+    assert mg.captures == 1
+
+    # 1b. Same-signature reset() -> replay must STILL rebind env.obs_buf cleanly!
+    _run_phase(
+      "train_same_sig_reset",
+      4,
+      seed=102,
+      evaluating=False,
+      use_test_set=False,
+      fixed_mode_index=None,
+    )
+    assert mg.captures == 1
+
+    # 2. Eval0 WholeBody-14 (capture #2)
+    _run_phase(
+      "eval0_1", 5, seed=201, evaluating=True, use_test_set=True, fixed_mode_index=0
+    )
+    assert mg.captures == 2
+
+    # 3. Eval1 Pelvis-1 (capture #3)
+    _run_phase(
+      "eval1_1", 5, seed=301, evaluating=True, use_test_set=True, fixed_mode_index=1
+    )
+    assert mg.captures == 3
+
+    # 4. Train CACHE HIT (iter 201 scenario! 10 steps bit-exact parity!)
+    _run_phase(
+      "train_cache_hit",
+      10,
+      seed=401,
+      evaluating=False,
+      use_test_set=False,
+      fixed_mode_index=None,
+    )
+    assert mg.captures == 3
+    assert mg.graph_cache_hits == 1
+
+    # 5. Eval0 WholeBody-14 CACHE HIT (iter 400 scenario! 10 steps bit-exact parity!)
+    _run_phase(
+      "eval0_cache_hit",
+      10,
+      seed=501,
+      evaluating=True,
+      use_test_set=True,
+      fixed_mode_index=0,
+    )
+    assert mg.captures == 3
+    assert mg.graph_cache_hits == 2
+
+    # Verify each cached signature owns a distinct dedicated CUDA graph pool handle.
+    pools = [entry.pool for entry in mg._graph_cache.values()]
+    assert len(pools) == 3
+    assert len(set(pools)) == 3
+  finally:
+    env_graph.close()
+    env_eager.close()

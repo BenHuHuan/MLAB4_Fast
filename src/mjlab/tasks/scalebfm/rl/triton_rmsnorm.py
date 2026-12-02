@@ -1,3 +1,4 @@
+# pyright: reportInvalidTypeForm=false, reportMissingImports=false
 """Zero-atomic persistent Triton Fused Add+RMSNorm & Add+RMSNorm+RoPE for ScaleBFM (L6 + A3a).
 
 Architecture highlights:
@@ -15,6 +16,8 @@ Architecture highlights:
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import torch
 import torch.nn.functional as F
 
@@ -24,8 +27,8 @@ try:
 
   HAS_TRITON = True
 except Exception:  # pragma: no cover - CPU/macOS/non-Triton fallback
-  triton = None  # type: ignore[assignment]
-  tl = None  # type: ignore[assignment]
+  triton = cast(Any, None)
+  tl = cast(Any, None)
   HAS_TRITON = False
 
 _SM_COUNT_CACHE: dict[int, int] = {}
@@ -309,7 +312,7 @@ if HAS_TRITON:
     num_sms = _get_num_sms(x_c.device)
     grid_size = min(M, 4 * num_sms)
     num_warps = 4 if block_d <= 1024 else 8
-    _add_rms_norm_fwd_kernel[(grid_size,)](
+    cast(Any, _add_rms_norm_fwd_kernel)[(grid_size,)](
       x_c,
       r_c,
       w_c,
@@ -354,7 +357,7 @@ if HAS_TRITON:
     w_c = weight.contiguous()
     do_c = dout.contiguous()
     has_dnewx = dnew_x is not None
-    dnx_c = dnew_x.contiguous() if has_dnewx else do_c
+    dnx_c = dnew_x.contiguous() if dnew_x is not None else do_c
 
     D = nx_c.shape[-1]
     M = nx_c.numel() // D
@@ -365,7 +368,7 @@ if HAS_TRITON:
     grid_size = min(M, 4 * num_sms)
     dw_partial = torch.empty((grid_size, D), device=nx_c.device, dtype=torch.float32)
     num_warps = 4 if block_d <= 1024 else 8
-    _add_rms_norm_bwd_kernel[(grid_size,)](
+    cast(Any, _add_rms_norm_bwd_kernel)[(grid_size,)](
       nx_c,
       w_c,
       rstd,
@@ -445,7 +448,7 @@ if HAS_TRITON:
     num_sms = _get_num_sms(x_c.device)
     grid_size = min(M, 4 * num_sms)
     num_warps = 4 if block_d <= 1024 else 8
-    _add_rmsnorm_rope_fwd_kernel[(grid_size,)](
+    cast(Any, _add_rmsnorm_rope_fwd_kernel)[(grid_size,)](
       x_c,
       r_c,
       w_c,
@@ -506,9 +509,9 @@ if HAS_TRITON:
     has_dnorm = dout_norm is not None
     has_drope = dout_rope is not None
     has_dnewx = dnew_x is not None
-    dn_c = dout_norm.contiguous() if has_dnorm else nx_c
-    dr_c = dout_rope.contiguous() if has_drope else nx_c
-    dnx_c = dnew_x.contiguous() if has_dnewx else nx_c
+    dn_c = dout_norm.contiguous() if dout_norm is not None else nx_c
+    dr_c = dout_rope.contiguous() if dout_rope is not None else nx_c
+    dnx_c = dnew_x.contiguous() if dnew_x is not None else nx_c
 
     M = B * S
     dx = torch.empty_like(nx_c)
@@ -518,7 +521,7 @@ if HAS_TRITON:
     grid_size = min(M, 4 * num_sms)
     dw_partial = torch.empty((grid_size, D), device=nx_c.device, dtype=torch.float32)
     num_warps = 4 if block_d <= 1024 else 8
-    _add_rmsnorm_rope_bwd_kernel[(grid_size,)](
+    cast(Any, _add_rmsnorm_rope_bwd_kernel)[(grid_size,)](
       nx_c,
       w_c,
       rstd,

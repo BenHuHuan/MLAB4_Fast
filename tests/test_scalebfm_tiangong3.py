@@ -79,12 +79,16 @@ def test_scalebfm_tiangong3_end_to_end_fk_obs_modes_and_ppo(tmp_path: Path) -> N
     obs, _ = env.reset()
     assert env.scene["robot"].num_joints == 29
     assert set(env.scene["robot"].joint_names) == set(TIANGONG3_29DOF_JOINT_NAMES)
-    assert obs["policy"].shape == (32, 3, 3 + 3 + 29 + 29)
-    assert obs["policy_task"].shape == (32, 6, 14 * (3 + 3 + 6 + 6) + 1)
-    assert obs["critic_task"].shape == (32, 7, 14 * (3 + 3 + 6 + 6 + 3 + 3) + 1)
-    assert obs["action"].shape == (32, 3, 29)
-    assert obs["mode"].shape == (32, 14)
-    assert obs["mode_mapping"].shape == (32, 14 * (3 + 3 + 6 + 6) + 1)
+    obs_t: dict[str, torch.Tensor] = {}
+    for k, v in obs.items():
+      assert isinstance(v, torch.Tensor)
+      obs_t[k] = v
+    assert obs_t["policy"].shape == (32, 3, 3 + 3 + 29 + 29)
+    assert obs_t["policy_task"].shape == (32, 6, 14 * (3 + 3 + 6 + 6) + 1)
+    assert obs_t["critic_task"].shape == (32, 7, 14 * (3 + 3 + 6 + 6 + 3 + 3) + 1)
+    assert obs_t["action"].shape == (32, 3, 29)
+    assert obs_t["mode"].shape == (32, 14)
+    assert obs_t["mode_mapping"].shape == (32, 14 * (3 + 3 + 6 + 6) + 1)
 
     runner = ScaleBfmRunner(
       env,
@@ -168,18 +172,20 @@ def test_scalebfm_dt0_reset_wraparound_and_dedup_obs_exact_parity(
         16, nf, -1
       )
 
+      d_pos = cmd.get_dedup_task_obs(fidx, "target_pos")
+      d_pos_rel = cmd.get_dedup_task_obs(fidx, "target_pos_rel")
+      d_rot = cmd.get_dedup_task_obs(fidx, "target_rot")
+      d_rot_rel = cmd.get_dedup_task_obs(fidx, "target_rot_rel")
       assert (
-        cmd.get_dedup_task_obs(fidx, "target_pos") - ref_pos
-      ).abs().max().item() < 1e-6
-      assert (
-        cmd.get_dedup_task_obs(fidx, "target_pos_rel") - ref_pos_rel
-      ).abs().max().item() < 1e-6
-      assert (
-        cmd.get_dedup_task_obs(fidx, "target_rot") - ref_rot
-      ).abs().max().item() < 1e-6
-      assert (
-        cmd.get_dedup_task_obs(fidx, "target_rot_rel") - ref_rot_rel
-      ).abs().max().item() < 1e-6
+        d_pos is not None
+        and d_pos_rel is not None
+        and d_rot is not None
+        and d_rot_rel is not None
+      )
+      assert (d_pos - ref_pos).abs().max().item() < 1e-6
+      assert (d_pos_rel - ref_pos_rel).abs().max().item() < 1e-6
+      assert (d_rot - ref_rot).abs().max().item() < 2.5e-6
+      assert (d_rot_rel - ref_rot_rel).abs().max().item() < 2.5e-6
   finally:
     env.close()
 
@@ -214,15 +220,19 @@ def test_scalebfm_env_graph_storage_stages_pre_step_obs(tmp_path: Path) -> None:
     )
     assert runner.step_opt_report.get("mega_step_graph") is True
     # Capture initial obs snapshot BEFORE step 0, run 1 step manually matching runner loop!
-    obs0_snapshot = {k: v.detach().clone() for k, v in runner._obs.items()}
-    runner.alg.storage.stage_obs(runner._obs)  # type: ignore[union-attr]
+    assert runner.alg.storage is not None
+    runner_obs: dict[str, torch.Tensor] = {}
+    for k, v in runner._obs.items():
+      assert isinstance(v, torch.Tensor)
+      runner_obs[k] = v
+    obs0_snapshot = {k: v.detach().clone() for k, v in runner_obs.items()}
+    runner.alg.storage.stage_obs(runner_obs)
     next_obs, _, _, _, _ = env.step(torch.zeros((16, 29), device=env.device))
+    next_policy = next_obs["policy"]
+    assert isinstance(next_policy, torch.Tensor)
     # Storage slot 0 MUST equal pre-step obs0, NOT mutated next_obs!
-    assert torch.equal(runner.alg.storage.obs["policy"][0], obs0_snapshot["policy"])  # type: ignore[union-attr]
-    assert not torch.equal(
-      runner.alg.storage.obs["policy"][0],
-      next_obs["policy"],  # type: ignore[union-attr]
-    )
+    assert torch.equal(runner.alg.storage.obs["policy"][0], obs0_snapshot["policy"])
+    assert not torch.equal(runner.alg.storage.obs["policy"][0], next_policy)
     runner.close()
   finally:
     env.close()

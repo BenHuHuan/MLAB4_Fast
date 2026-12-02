@@ -7,6 +7,7 @@ compatibility with existing checkpoints (e.g., XXXL-6L 237-tensor ``model_500.pt
 from __future__ import annotations
 
 import math
+from typing import cast
 
 import torch
 import torch.nn as nn
@@ -23,6 +24,10 @@ from .triton_tiny_attn import (
 
 class RoPEPositionalEncoding(nn.Module):
   """Cached zero-allocation RoPE (100% mathematically identical to interleaved ScaleBFM RoPE)."""
+
+  inv_freq: torch.Tensor
+  cos_cached: torch.Tensor
+  sin_cached: torch.Tensor
 
   def __init__(self, dim: int, max_seq_len: int = 128, base: float = 10000.0):
     super().__init__()
@@ -86,7 +91,7 @@ class SwiGLU(nn.Module):
       and torch.get_autocast_dtype("cuda") == torch.float16
     ):
       w_x, v_x = self.gate_up(x).chunk(2, dim=-1)
-      with torch.amp.autocast("cuda", enabled=False):
+      with torch.autocast("cuda", enabled=False):
         return self.output(F.silu(w_x.float()) * v_x.float())
     w_x, v_x = self.gate_up(x).chunk(2, dim=-1)
     return self.output(F.silu(w_x) * v_x)
@@ -308,6 +313,8 @@ class HumanoidTransformerBlock(nn.Module):
 
 
 class TaskEmbedder(nn.Module):
+  W: torch.Tensor
+
   def __init__(
     self, task_obs_dim, embedding_dim, reduced_task_dim=None, hidden_dims=None
   ):
@@ -383,6 +390,8 @@ class TaskEmbedder(nn.Module):
 
 
 class HumanoidTransformer(nn.Module):
+  _bmask_6: torch.Tensor
+
   def __init__(
     self,
     prop_obs_dim: int,
@@ -475,6 +484,7 @@ class HumanoidTransformer(nn.Module):
     num_layers = len(self.transformer_blocks)
     ff_out: torch.Tensor | None = None
     for i, blk in enumerate(self.transformer_blocks):
+      assert isinstance(blk, HumanoidTransformerBlock)
       is_last = i == num_layers - 1
       # Preserve exact 4-arg blk.forward signature if monkey-patched or hooked externally.
       use_split = (
@@ -493,7 +503,7 @@ class HumanoidTransformer(nn.Module):
           prev_residual=ff_out,
           return_split_ff=True,
         )
-        x, ff_out = out  # type: ignore[misc]
+        x, ff_out = cast(tuple[torch.Tensor, torch.Tensor], out)
       else:
         if ff_out is not None:
           x = x + ff_out
@@ -530,6 +540,7 @@ class HumanoidTransformer(nn.Module):
         if m.bias is not None:
           nn.init.zeros_(m.bias)
     for blk in self.transformer_blocks:
+      assert isinstance(blk, HumanoidTransformerBlock)
       blk.sa_out.weight.mul_(res_scale)
       blk.ca_out.weight.mul_(res_scale)
       blk.feed_forward.output.weight.mul_(res_scale)

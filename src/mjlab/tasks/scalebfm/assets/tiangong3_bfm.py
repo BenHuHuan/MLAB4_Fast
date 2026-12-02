@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import cast
 
 import mujoco
 
 from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
+from mjlab.utils.spec_config import CollisionCfg
 from mjlab.utils.tiangong_capsule_collision import Tiangong3CapsuleCollisionCfg
 
 DEFAULT_TIANGONG3_XML = Path(
@@ -173,7 +175,11 @@ def get_tiangong3_bfm_robot_cfg(
     )
     for patterns, effort, kp, kd, armature, _ in _ACTUATOR_SPECS
   )
-  collisions = (Tiangong3CapsuleCollisionCfg(),) if use_capsule_collision else ()
+  collisions: tuple[CollisionCfg, ...] = (
+    (cast(CollisionCfg, Tiangong3CapsuleCollisionCfg()),)
+    if use_capsule_collision
+    else ()
+  )
   return EntityCfg(
     spec_fn=lambda: _load_tiangong3_robot_spec(xml_path),
     init_state=EntityCfg.InitialStateCfg(

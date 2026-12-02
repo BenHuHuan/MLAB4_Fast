@@ -24,6 +24,7 @@ import os
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -201,6 +202,13 @@ def _resolve_gpu_bank_storage_dtype(
   return "fp32", fp32_budget
 
 
+@dataclass
+class _CpuGatherPinRing:
+  bufs: list[torch.Tensor]
+  events: list[torch.cuda.Event | None]
+  idx: int = 0
+
+
 class MotionMemmapBank:
   """Zero-copy read-only memmap bank backed by contiguous flat float32 binaries."""
 
@@ -288,7 +296,7 @@ class MotionMemmapBank:
     # Race-free 2-slot CUDA-event-synchronized pinned staging ring per (tensor_id, shape, dtype).
     self._pin_rings: dict[
       tuple[int, tuple[int, ...], torch.dtype],
-      dict[str, Any],
+      _CpuGatherPinRing,
     ] = {}
 
   @property
@@ -327,29 +335,29 @@ class MotionMemmapBank:
       key = (id(tensor), out_shape, tensor.dtype)
       ring = self._pin_rings.get(key)
       if ring is None:
-        ring = {
-          "bufs": [
+        ring = _CpuGatherPinRing(
+          bufs=[
             torch.empty(out_shape, dtype=tensor.dtype, pin_memory=True),
             torch.empty(out_shape, dtype=tensor.dtype, pin_memory=True),
           ],
-          "events": [None, None],
-          "idx": 0,
-        }
+          events=[None, None],
+          idx=0,
+        )
         self._pin_rings[key] = ring
-      slot = ring["idx"]
-      ring["idx"] = slot ^ 1
-      prev_evt: torch.cuda.Event | None = ring["events"][slot]
+      slot = ring.idx
+      ring.idx = slot ^ 1
+      prev_evt: torch.cuda.Event | None = ring.events[slot]
       if prev_evt is not None:
         # Ensure previous async H2D DMA from this pinned slot completed before overwriting.
         prev_evt.synchronize()
-      buf = ring["bufs"][slot]
+      buf = ring.bufs[slot]
       torch.index_select(tensor, 0, flat, out=buf)
       out_gpu = buf.view(*global_indices.shape, *tensor.shape[1:]).to(
         device=dev, non_blocking=True
       )
       evt = torch.cuda.Event()
       evt.record(torch.cuda.current_stream(dev))
-      ring["events"][slot] = evt
+      ring.events[slot] = evt
       return out_gpu
     out = tensor.index_select(0, flat).view(*global_indices.shape, *tensor.shape[1:])
     return out.to(device=dev)
@@ -1150,7 +1158,7 @@ class GpuMotionBankCache:
       self._prefetch_ready_half = None
       self._prefetch_event = None
     if evt is not None:
-      torch.cuda.current_stream(self.device).wait_event(evt)
+      evt.wait(torch.cuda.current_stream(self.device))
     self._activate_half(ready_half, sampling_probs=sampling_probs)
     self.rotations_completed += 1
     return True
