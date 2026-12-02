@@ -995,7 +995,9 @@ def _gloo_ddp_worker(rank: int, world_size: int, store_path: str) -> None:
     dist.destroy_process_group()
 
 
-def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity(tmp_path: Path) -> None:
+def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
   """Verify real 2-rank torch.distributed Gloo DDP weight broadcast, grad & metric sync."""
   import torch.distributed as _torch_dist
   from torch.multiprocessing.spawn import spawn
@@ -1003,6 +1005,10 @@ def test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity(tmp_path: Path) -> None:
   dist: Any = cast(Any, _torch_dist)
   if not (dist.is_available() and dist.is_gloo_available()):
     pytest.skip("torch.distributed Gloo backend unavailable")
+  # Prevent spawned CPU workers from inheriting MUJOCO_GL=egl (set by
+  # mjlab/__init__.py after conftest imported mujoco), which crashes on
+  # headless Ubuntu CI runners without an EGL driver.
+  monkeypatch.setenv("MUJOCO_GL", "disable")
   store_path = str(tmp_path / "gloo_ddp_store")
   spawn(_gloo_ddp_worker, args=(2, store_path), nprocs=2, join=True)
 

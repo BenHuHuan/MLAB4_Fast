@@ -483,7 +483,9 @@ def _ddp_bucket_worker(rank: int, world_size: int, store_path: str) -> None:
     dist.destroy_process_group()
 
 
-def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap(tmp_path: Path) -> None:
+def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap(
+  tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
   """C1-Strict: 2-rank bucketed DDP grad/weight/global-adv/LR parity + wrapper key unwrapping."""
   # Verify .module. and ._orig_mod. key unwrapping
   obs = _make_obs(4, torch.device("cpu"))
@@ -501,5 +503,9 @@ def test_c1_bucketed_ddp_grad_adv_and_state_dict_unwrap(tmp_path: Path) -> None:
 
   if not (dist.is_available() and dist.is_gloo_available()):
     pytest.skip("torch.distributed Gloo backend unavailable")
+  # Prevent spawned CPU workers from inheriting MUJOCO_GL=egl (set by
+  # mjlab/__init__.py after conftest imported mujoco), which crashes on
+  # headless Ubuntu CI runners without an EGL driver.
+  monkeypatch.setenv("MUJOCO_GL", "disable")
   store_path = str(tmp_path / "ddp_bucket_store")
   spawn(_ddp_bucket_worker, args=(2, store_path), nprocs=2, join=True)

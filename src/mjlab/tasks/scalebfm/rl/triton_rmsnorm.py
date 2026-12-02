@@ -16,15 +16,20 @@ Architecture highlights:
 
 from __future__ import annotations
 
+import importlib
 from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
 
-try:
-  import triton
-  import triton.language as tl
 
+def _import_optional(name: str) -> Any:
+  return importlib.import_module(name)
+
+
+try:
+  triton: Any = _import_optional("triton")
+  tl: Any = _import_optional("triton.language")
   HAS_TRITON = True
 except Exception:  # pragma: no cover - CPU/macOS/non-Triton fallback
   triton = cast(Any, None)
@@ -312,7 +317,7 @@ if HAS_TRITON:
     num_sms = _get_num_sms(x_c.device)
     grid_size = min(M, 4 * num_sms)
     num_warps = 4 if block_d <= 1024 else 8
-    cast(Any, _add_rms_norm_fwd_kernel)[(grid_size,)](
+    _add_rms_norm_fwd_kernel[(grid_size,)](
       x_c,
       r_c,
       w_c,
@@ -368,7 +373,7 @@ if HAS_TRITON:
     grid_size = min(M, 4 * num_sms)
     dw_partial = torch.empty((grid_size, D), device=nx_c.device, dtype=torch.float32)
     num_warps = 4 if block_d <= 1024 else 8
-    cast(Any, _add_rms_norm_bwd_kernel)[(grid_size,)](
+    _add_rms_norm_bwd_kernel[(grid_size,)](
       nx_c,
       w_c,
       rstd,
@@ -448,7 +453,7 @@ if HAS_TRITON:
     num_sms = _get_num_sms(x_c.device)
     grid_size = min(M, 4 * num_sms)
     num_warps = 4 if block_d <= 1024 else 8
-    cast(Any, _add_rmsnorm_rope_fwd_kernel)[(grid_size,)](
+    _add_rmsnorm_rope_fwd_kernel[(grid_size,)](
       x_c,
       r_c,
       w_c,
@@ -521,7 +526,7 @@ if HAS_TRITON:
     grid_size = min(M, 4 * num_sms)
     dw_partial = torch.empty((grid_size, D), device=nx_c.device, dtype=torch.float32)
     num_warps = 4 if block_d <= 1024 else 8
-    cast(Any, _add_rmsnorm_rope_bwd_kernel)[(grid_size,)](
+    _add_rmsnorm_rope_bwd_kernel[(grid_size,)](
       nx_c,
       w_c,
       rstd,

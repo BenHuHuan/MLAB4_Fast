@@ -14,16 +14,21 @@ Key features (Blackwell RTX PRO 6000 sm_120 + Colab T4/L4/A100 + CPU compatible)
 
 from __future__ import annotations
 
+import importlib
 import math
 from typing import Any, cast
 
 import torch
 import torch.nn.functional as F
 
-try:
-  import triton
-  import triton.language as tl
 
+def _import_optional(name: str) -> Any:
+  return importlib.import_module(name)
+
+
+try:
+  triton: Any = _import_optional("triton")
+  tl: Any = _import_optional("triton.language")
   HAS_TRITON = True
 except Exception:  # pragma: no cover - CPU/macOS/non-Triton fallback
   triton = cast(Any, None)
@@ -314,7 +319,7 @@ if HAS_TRITON:
     lse = torch.empty((B * H, SQ), device=q.device, dtype=torch.float32)
     scale = 1.0 / math.sqrt(D)
     eff_ieee = bool(use_ieee and q.dtype == torch.float32)
-    cast(Any, _tiny_attn_bshd_fwd_kernel)[(B * H,)](
+    _tiny_attn_bshd_fwd_kernel[(B * H,)](
       q,
       k,
       v,
@@ -366,7 +371,7 @@ if HAS_TRITON:
     SK = k.shape[1]
     scale = 1.0 / math.sqrt(D)
     eff_ieee = bool(use_ieee and q.dtype == torch.float32)
-    cast(Any, _tiny_attn_bshd_bwd_kernel)[(B * H,)](
+    _tiny_attn_bshd_bwd_kernel[(B * H,)](
       q,
       k,
       v,
