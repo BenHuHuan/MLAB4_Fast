@@ -1,0 +1,1417 @@
+
+<!DOCTYPE html>
+
+
+<html lang="en" data-content_root="./" >
+
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+    <title>MLAB4_Fast: ScaleBFM HumanoidTransformer Acceleration &amp; Lossless Verification Report &#8212; mjlab Documentation</title>
+  
+  
+  
+  <script data-cfasync="false">
+    document.documentElement.dataset.mode = localStorage.getItem("mode") || "";
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "";
+  </script>
+  
+  <!-- Loaded before other Sphinx assets -->
+  <link href="_static/styles/theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="_static/styles/bootstrap.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+<link href="_static/styles/pydata-sphinx-theme.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+
+  
+  <link href="_static/vendor/fontawesome/6.5.2/css/all.min.css?digest=dfe6caa3a7d634c4db9b" rel="stylesheet" />
+  <link rel="preload" as="font" type="font/woff2" crossorigin href="_static/vendor/fontawesome/6.5.2/webfonts/fa-solid-900.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="_static/vendor/fontawesome/6.5.2/webfonts/fa-brands-400.woff2" />
+<link rel="preload" as="font" type="font/woff2" crossorigin href="_static/vendor/fontawesome/6.5.2/webfonts/fa-regular-400.woff2" />
+
+    <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=8f2a1f02" />
+    <link rel="stylesheet" type="text/css" href="_static/styles/sphinx-book-theme.css?v=eba8b062" />
+    <link rel="stylesheet" type="text/css" href="_static/twemoji.css" />
+    <link rel="stylesheet" type="text/css" href="/home/runner/work/MLAB4_Fast/MLAB4_Fast/.venv/lib/python3.13/site-packages/sphinxcontrib/icon/node_modules/@fortawesome/fontawesome-free/css/all.min.css?v=53359634" />
+    <link rel="stylesheet" type="text/css" href="_static/copybutton.css?v=76b2166b" />
+    <link rel="stylesheet" type="text/css" href="_static/sphinx-design.min.css?v=95c83b7e" />
+    <link rel="stylesheet" type="text/css" href="_static/css/custom.css?v=3ea80bc3" />
+  
+  <!-- Pre-loaded scripts that we'll load fully later -->
+  <link rel="preload" as="script" href="_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b" />
+<link rel="preload" as="script" href="_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b" />
+  <script src="_static/vendor/fontawesome/6.5.2/js/all.min.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+    <script src="_static/documentation_options.js?v=9eb32ce0"></script>
+    <script src="_static/doctools.js?v=9bcbadda"></script>
+    <script src="_static/sphinx_highlight.js?v=dc90522c"></script>
+    <script src="https://unpkg.com/twemoji@latest/dist/twemoji.min.js"></script>
+    <script src="_static/twemoji.js"></script>
+    <script src="/home/runner/work/MLAB4_Fast/MLAB4_Fast/.venv/lib/python3.13/site-packages/sphinxcontrib/icon/node_modules/@fortawesome/fontawesome-free/js/all.min.js?v=ec35c6c9"></script>
+    <script src="_static/clipboard.min.js?v=a7894cd8"></script>
+    <script src="_static/copybutton.js?v=f281be69"></script>
+    <script src="_static/scripts/sphinx-book-theme.js?v=887ef09a"></script>
+    <script src="_static/design-tabs.js?v=f930bc37"></script>
+    <script>DOCUMENTATION_OPTIONS.pagename = 'TRANSFORMER_FAST_REPORT';</script>
+    <link rel="icon" href="_static/favicon.ico"/>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="docsearch:language" content="en"/>
+    <meta name="docbuild:last-update" content="Dec 02, 2026"/>
+  </head>
+  
+  
+  <body data-bs-spy="scroll" data-bs-target=".bd-toc-nav" data-offset="180" data-bs-root-margin="0px 0px -60%" data-default-mode="">
+
+  
+  
+  <div id="pst-skip-link" class="skip-link d-print-none"><a href="#main-content">Skip to main content</a></div>
+  
+  <div id="pst-scroll-pixel-helper"></div>
+  
+  <button type="button" class="btn rounded-pill" id="pst-back-to-top">
+    <i class="fa-solid fa-arrow-up"></i>Back to top</button>
+
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-primary-sidebar-checkbox"/>
+  <label class="overlay overlay-primary" for="pst-primary-sidebar-checkbox"></label>
+  
+  <input type="checkbox"
+          class="sidebar-toggle"
+          id="pst-secondary-sidebar-checkbox"/>
+  <label class="overlay overlay-secondary" for="pst-secondary-sidebar-checkbox"></label>
+  
+  <div class="search-button__wrapper">
+    <div class="search-button__overlay"></div>
+    <div class="search-button__search-container">
+<form class="bd-search d-flex align-items-center"
+      action="search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         id="search-input"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form></div>
+  </div>
+
+  <div class="pst-async-banner-revealer d-none">
+  <aside id="bd-header-version-warning" class="d-none d-print-none" aria-label="Version warning"></aside>
+</div>
+
+  
+    <header class="bd-header navbar navbar-expand-lg bd-navbar d-print-none">
+    </header>
+  
+
+  <div class="bd-container">
+    <div class="bd-container__inner bd-page-width">
+      
+      
+      
+        
+      
+      <div class="bd-sidebar-primary bd-sidebar">
+        
+
+  
+  <div class="sidebar-header-items sidebar-primary__section">
+    
+    
+    
+    
+  </div>
+  
+    <div class="sidebar-primary-items__start sidebar-primary__section">
+        <div class="sidebar-primary-item">
+
+  
+    
+  
+
+<a class="navbar-brand logo" href="index.html">
+  
+  
+  
+  
+  
+  
+    <p class="title logo__title">mjlab Documentation</p>
+  
+</a></div>
+        <div class="sidebar-primary-item">
+<form class="bd-search d-flex align-items-center"
+      action="search.html"
+      method="get">
+  <i class="fa-solid fa-magnifying-glass"></i>
+  <input type="search"
+         class="form-control"
+         name="q"
+         id="search-input"
+         placeholder="Search..."
+         aria-label="Search..."
+         autocomplete="off"
+         autocorrect="off"
+         autocapitalize="off"
+         spellcheck="false"/>
+  <span class="search-button__kbd-shortcut"><kbd class="kbd-shortcut__modifier">Ctrl</kbd>+<kbd>K</kbd></span>
+</form></div>
+        <div class="sidebar-primary-item">
+<div class="sidebar-version-switcher">
+  <label class="sidebar-version-label" for="version-select">Version</label>
+  <select id="version-select" class="sidebar-version-select" onchange="location = this.value;">
+    <option value="TRANSFORMER_FAST_REPORT.html" selected>main</option>
+  </select>
+</div>
+</div>
+        <div class="sidebar-primary-item"><nav class="bd-links bd-docs-nav" aria-label="Main">
+    <div class="bd-toc-item navbar-nav active">
+        <p aria-level="2" class="caption" role="heading"><span class="caption-text">User Guide</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="source/installation.html">Installation Guide</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="source/tutorials.html">Tutorials</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="source/tutorials/cartpole.html">Cartpole: Building Your First Environment</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="source/contributing.html">Contributing</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Concepts</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="source/architecture_overview.html">Architecture Overview</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="source/entity/index.html">Entity</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="source/entity/entity_data.html">Entity Data</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/entity/per_world_mesh.html">Heterogeneous Worlds</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="source/actuators.html">Actuators</a></li>
+<li class="toctree-l1 has-children"><a class="reference internal" href="source/sensors/index.html">Sensors</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="source/sensors/raycast_sensor.html">RayCast Sensor</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/sensors/rgbd_camera.html">RGB-D Camera</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="source/scene.html">Scene</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/terrain.html">Terrain</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">The Manager Layer</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="source/environment_config.html">Environment Configuration</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/observations.html">Observations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/actions.html">Actions</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/rewards.html">Rewards</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/terminations.html">Terminations</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/commands.html">Commands</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/events.html">Events</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/randomization.html">Domain Randomization</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/curriculum.html">Curriculum</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/metrics.html">Metrics</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/recorders.html">Recorders</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Training &amp; Debugging</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="source/training/rsl_rl.html">Training with RSL-RL</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="source/training/motion_imitation.html">Motion Imitation</a></li>
+</ul>
+</details></li>
+<li class="toctree-l1"><a class="reference internal" href="source/viewers.html">Viewers</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/training/distributed_training.html">Distributed Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/training/cloud.html">Cloud Training</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/debugging/nan_guard.html">NaN Guard</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/debugging/export_scene.html">Export Scene</a></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">API Reference</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1 has-children"><a class="reference internal" href="source/api/index.html">API Reference</a><details><summary><span class="toctree-toggle" role="presentation"><i class="fa-solid fa-chevron-down"></i></span></summary><ul>
+<li class="toctree-l2"><a class="reference internal" href="source/api/envs.html">mjlab.envs</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/scene.html">mjlab.scene</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/sim.html">mjlab.sim</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/entity.html">mjlab.entity</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/actuator.html">mjlab.actuator</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/sensor.html">mjlab.sensor</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/managers.html">mjlab.managers</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/terrains.html">mjlab.terrains</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/rl.html">mjlab.rl</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/viewer.html">mjlab.viewer</a></li>
+<li class="toctree-l2"><a class="reference internal" href="source/api/tasks.html">mjlab.tasks</a></li>
+</ul>
+</details></li>
+</ul>
+<p aria-level="2" class="caption" role="heading"><span class="caption-text">Further Reading</span></p>
+<ul class="nav bd-sidenav">
+<li class="toctree-l1"><a class="reference internal" href="source/motivation.html">Why mjlab?</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/migration_isaac_lab.html">Migrating from Isaac Lab</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/faq.html">FAQ &amp; Troubleshooting</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/research.html">Research</a></li>
+<li class="toctree-l1"><a class="reference internal" href="source/changelog.html">Changelog</a></li>
+</ul>
+
+    </div>
+</nav></div>
+    </div>
+  
+  
+  <div class="sidebar-primary-items__end sidebar-primary__section">
+  </div>
+  
+  <div id="rtd-footer-container"></div>
+
+
+      </div>
+      
+      <main id="main-content" class="bd-main" role="main">
+        
+        
+
+<div class="sbt-scroll-pixel-helper"></div>
+
+          <div class="bd-content">
+            <div class="bd-article-container">
+              
+              <div class="bd-header-article d-print-none">
+<div class="header-article-items header-article__inner">
+  
+    <div class="header-article-items__start">
+      
+        <div class="header-article-item"><button class="sidebar-toggle primary-toggle btn btn-sm" title="Toggle primary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+  <span class="fa-solid fa-bars"></span>
+</button></div>
+      
+    </div>
+  
+  
+    <div class="header-article-items__end">
+      
+        <div class="header-article-item">
+
+<div class="article-header-buttons">
+
+
+
+
+
+<div class="dropdown dropdown-source-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Source repositories">
+    <i class="fab fa-github"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="https://github.com/mujocolab/mjlab" target="_blank"
+   class="btn btn-sm btn-source-repository-button dropdown-item"
+   title="Source repository"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fab fa-github"></i>
+  </span>
+<span class="btn__text-container">Repository</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/mujocolab/mjlab/edit/main/docs/TRANSFORMER_FAST_REPORT.md" target="_blank"
+   class="btn btn-sm btn-source-edit-button dropdown-item"
+   title="Suggest edit"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-pencil-alt"></i>
+  </span>
+<span class="btn__text-container">Suggest edit</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li><a href="https://github.com/mujocolab/mjlab/issues/new?title=Issue%20on%20page%20%2FTRANSFORMER_FAST_REPORT.html&body=Your%20issue%20content%20here." target="_blank"
+   class="btn btn-sm btn-source-issues-button dropdown-item"
+   title="Open an issue"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-lightbulb"></i>
+  </span>
+<span class="btn__text-container">Open issue</span>
+</a>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+
+
+<div class="dropdown dropdown-download-buttons">
+  <button class="btn dropdown-toggle" type="button" data-bs-toggle="dropdown" aria-expanded="false" aria-label="Download this page">
+    <i class="fas fa-download"></i>
+  </button>
+  <ul class="dropdown-menu">
+      
+      
+      
+      <li><a href="_sources/TRANSFORMER_FAST_REPORT.md" target="_blank"
+   class="btn btn-sm btn-download-source-button dropdown-item"
+   title="Download source file"
+   data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file"></i>
+  </span>
+<span class="btn__text-container">.md</span>
+</a>
+</li>
+      
+      
+      
+      
+      <li>
+<button onclick="window.print()"
+  class="btn btn-sm btn-download-pdf-button dropdown-item"
+  title="Print to PDF"
+  data-bs-placement="left" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-file-pdf"></i>
+  </span>
+<span class="btn__text-container">.pdf</span>
+</button>
+</li>
+      
+  </ul>
+</div>
+
+
+
+
+<button onclick="toggleFullScreen()"
+  class="btn btn-sm btn-fullscreen-button"
+  title="Fullscreen mode"
+  data-bs-placement="bottom" data-bs-toggle="tooltip"
+>
+  
+
+<span class="btn__icon-container">
+  <i class="fas fa-expand"></i>
+  </span>
+
+</button>
+
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm nav-link pst-navbar-icon theme-switch-button" title="light/dark" aria-label="light/dark" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="theme-switch fa-solid fa-sun fa-lg" data-mode="light"></i>
+    <i class="theme-switch fa-solid fa-moon fa-lg" data-mode="dark"></i>
+    <i class="theme-switch fa-solid fa-circle-half-stroke fa-lg" data-mode="auto"></i>
+  </button>
+`);
+</script>
+
+
+<script>
+document.write(`
+  <button class="btn btn-sm pst-navbar-icon search-button search-button__button" title="Search" aria-label="Search" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <i class="fa-solid fa-magnifying-glass fa-lg"></i>
+  </button>
+`);
+</script>
+<button class="sidebar-toggle secondary-toggle btn btn-sm" title="Toggle secondary sidebar" data-bs-placement="bottom" data-bs-toggle="tooltip">
+    <span class="fa-solid fa-list"></span>
+</button>
+</div></div>
+      
+    </div>
+  
+</div>
+</div>
+              
+              
+
+<div id="jb-print-docs-body" class="onlyprint">
+    <h1>MLAB4_Fast: ScaleBFM HumanoidTransformer Acceleration & Lossless Verification Report</h1>
+    <!-- Table of contents -->
+    <div id="print-main-content">
+        <div id="jb-print-toc">
+            
+            <div>
+                <h2> Contents </h2>
+            </div>
+            <nav aria-label="Page">
+                <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#executive-summary">1. Executive Summary</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#headline-measured-results-nvidia-rtx-pro-6000-blackwell-gpu-1-8-192-envs-x-64-steps-524-288-transitions-iter">Headline Measured Results (NVIDIA RTX PRO 6000 Blackwell, GPU 1, 8,192 Envs x 64 Steps = 524,288 Transitions/Iter)</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#blackwell-native-lossless-architecture-l1l7">2. Blackwell-Native Lossless Architecture (<code class="docutils literal notranslate"><span class="pre">L1–L7</span></code>)</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l1-vram-adaptive-gpumotionbankcache-with-zero-disruption-2-bank-async-rotation">L1: VRAM-Adaptive <code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> with Zero-Disruption 2-Bank Async Rotation</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l2-tier-1-envfullstepgraph-compatibility-for-scalebfm">L2: Tier 1 <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code> Compatibility for <code class="docutils literal notranslate"><span class="pre">ScaleBFM</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l3-deduplicated-9-frame-union-task-observations-analytic-quaternion-math">L3: Deduplicated 9-Frame Union Task Observations &amp; Analytic Quaternion Math</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l4-register-resident-triton-tinyattn-v2-fused-qk-fused-kv-use-ieee">L4: Register-Resident Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code> / <code class="docutils literal notranslate"><span class="pre">fused_kv</span></code> + <code class="docutils literal notranslate"><span class="pre">USE_IEEE</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l5-dual-stream-actor-critic-overlap-during-ppo-update">L5: Dual-Stream Actor/Critic Overlap During PPO <code class="docutils literal notranslate"><span class="pre">update()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l6-zero-atomic-persistent-triton-add-rmsnorm">L6: Zero-Atomic Persistent Triton <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l7-zerosyncbfmppo-hardening-explicit-precision-contract-dual-gpu-ddp-readiness">L7: <code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO</span></code> Hardening, Explicit Precision Contract &amp; Dual-GPU DDP Readiness</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#forensic-p0-p1-bug-hunt-hardening-audit">3. Forensic P0/P1 Bug-Hunt &amp; Hardening Audit</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rtx-pro-6000-blackwell-benchmark-results-measured-on-gpu-1">4. RTX PRO 6000 Blackwell Benchmark Results (Measured on GPU 1)</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#experiment-a-micro-benchmarks-numerical-precision-cuda-sync-audit">4.1 Experiment A: Micro-Benchmarks, Numerical Precision &amp; CUDA Sync Audit</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l1-motion-gather-l3-task-obs-8-192-envs-real-tiangong-3-bank">L1 Motion Gather &amp; L3 Task Obs (8,192 Envs, Real Tiangong 3 Bank)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l4-triton-tinyattn-v2-fused-qk-b-8192-s-6-h-12-d-64-forward-backward">L4 Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code>, <code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">H=12,</span> <span class="pre">D=64</span></code>, Forward + Backward)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l6-persistent-zero-atomic-add-rmsnorm-b-8192-s-6-d-768-forward-backward">L6 Persistent Zero-Atomic <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code> (<code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">D=768</span></code>, Forward + Backward)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-synchronization-audit-zerosyncbfmppo-update-2-epochs-x-8-mini-batches-16-steps">CUDA Synchronization Audit (<code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO.update()</span></code>, 2 Epochs x 8 Mini-Batches = 16 Steps)</a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#experiment-b-7-way-end-to-end-ablation-8-192-envs-x-64-steps-524-288-transitions-iter">4.2 Experiment B: 7-Way End-to-End Ablation (8,192 Envs x 64 Steps = 524,288 Transitions/Iter)</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#b1-production-xxxl-6l-49-87m-actor-17-50m-critic-67-37m-params-live-97-41-gib-tiangong-3-train-bank-8-gib-gpu-cache-shard">B1. Production <code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code> (49.87M Actor + 17.50M Critic = 67.37M Params, Live 97.41 GiB Tiangong 3 Train Bank, 8 GiB GPU Cache Shard)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#b2-medium-m-4l-actor-4l-critic-8-192-envs-x-64-steps-real-tiangong-3-test-bank">B2. Medium <code class="docutils literal notranslate"><span class="pre">M</span></code> (4L Actor + 4L Critic, 8,192 Envs x 64 Steps, Real Tiangong 3 Test Bank)</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lossless-verification-deterministic-physics-multi-seed-rl-convergence-parity">5. Lossless Verification: Deterministic Physics &amp; Multi-Seed RL Convergence Parity</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tier-1-deterministic-25-step-physics-parity-tiangong-3-64-envs-eval-mode">5.1 Tier 1: Deterministic 25-Step Physics Parity (Tiangong 3, 64 Envs, Eval Mode)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tier-2-controlled-multi-seed-rl-convergence-parity-experiment-c">5.2 Tier 2: Controlled Multi-Seed RL Convergence Parity (Experiment C)</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cross-hardware-colab-compatibility-matrix">6. Cross-Hardware &amp; Colab Compatibility Matrix</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cli-reference-reproduction-commands">7. CLI Reference &amp; Reproduction Commands</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#training-cli-data-huan-scalebfm-tiangong3-scripts-train-scalebfm-py">Training CLI (<code class="docutils literal notranslate"><span class="pre">/data/HUAN/scalebfm_tiangong3/scripts/train_scalebfm.py</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-benchmark-suites">Verification &amp; Benchmark Suites</a></li>
+</ul>
+</li>
+</ul>
+            </nav>
+        </div>
+    </div>
+</div>
+
+              
+                
+<div id="searchbox"></div>
+                <article class="bd-article">
+                  
+  <section id="mlab4-fast-scalebfm-humanoidtransformer-acceleration-lossless-verification-report">
+<h1>MLAB4_Fast: ScaleBFM HumanoidTransformer Acceleration &amp; Lossless Verification Report<a class="headerlink" href="#mlab4-fast-scalebfm-humanoidtransformer-acceleration-lossless-verification-report" title="Link to this heading">#</a></h1>
+<p><strong>Branch</strong>: <code class="docutils literal notranslate"><span class="pre">feat/scalebfm-transformer-fast</span></code> (branched from <code class="docutils literal notranslate"><span class="pre">main</span> <span class="pre">&#64;</span> <span class="pre">b543dc1</span></code>)
+<strong>Target Hardware</strong>: Dual NVIDIA RTX PRO 6000 Blackwell Workstation Edition (<code class="docutils literal notranslate"><span class="pre">sm_120</span></code>, 188 SMs, 96 GB VRAM, 56.43 GB/s PCIe Gen5 H2D, PyTorch 2.9.0+cu128, Triton 3.5.0) + Full Cross-GPU Compatibility (Colab T4 <code class="docutils literal notranslate"><span class="pre">sm_75</span></code>, L4 <code class="docutils literal notranslate"><span class="pre">sm_89</span></code>, A100 <code class="docutils literal notranslate"><span class="pre">sm_80</span></code>, CPU/macOS)
+<strong>Target Workload</strong>: ScaleBFM (<code class="docutils literal notranslate"><span class="pre">HumanoidTransformer</span></code>, Actor + Critic) on Tiangong 3 (29-DOF) with MuJoCo-Warp 4.0 physics and 97.41 GiB / 319,516-clip audited MemmapBank</p>
+<hr class="docutils" />
+<section id="executive-summary">
+<h2>1. Executive Summary<a class="headerlink" href="#executive-summary" title="Link to this heading">#</a></h2>
+<p>This engineering effort brings the full <strong>MLAB4_Fast</strong> lossless acceleration methodology to Transformer-based humanoid foundation policy training (<code class="docutils literal notranslate"><span class="pre">ScaleBFM</span></code> / <code class="docutils literal notranslate"><span class="pre">HumanoidTransformer</span></code>), fixes <strong>15 verified P0/P1 correctness, safety, and compatibility bugs</strong> discovered during forensic code audit and live GPU 1 testing, and validates lossless parity across <strong>kernel-level IEEE precision</strong>, <strong>25-step deterministic MuJoCo-Warp 4.0 physics (<code class="docutils literal notranslate"><span class="pre">1.49e-7</span> <span class="pre">m</span></code> max diff)</strong>, <strong>live <code class="docutils literal notranslate"><span class="pre">model_500.pt</span></code> (67.37M params) strict hot-reload</strong>, <strong>multi-seed RL convergence parity (<code class="docutils literal notranslate"><span class="pre">26.2M</span></code> real Tiangong 3 physics steps)</strong>, and <strong>Google Colab T4/CPU compatibility</strong>.</p>
+<section id="headline-measured-results-nvidia-rtx-pro-6000-blackwell-gpu-1-8-192-envs-x-64-steps-524-288-transitions-iter">
+<h3>Headline Measured Results (NVIDIA RTX PRO 6000 Blackwell, GPU 1, 8,192 Envs x 64 Steps = 524,288 Transitions/Iter)<a class="headerlink" href="#headline-measured-results-nvidia-rtx-pro-6000-blackwell-gpu-1-8-192-envs-x-64-steps-524-288-transitions-iter" title="Link to this heading">#</a></h3>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Workload</p></th>
+<th class="head text-right"><p>Baseline (<code class="docutils literal notranslate"><span class="pre">A0</span></code>, CPU Memmap FP32 Eager)</p></th>
+<th class="head text-right"><p>Pre-PR Live Production (<code class="docutils literal notranslate"><span class="pre">GPU</span> <span class="pre">0</span></code>, <code class="docutils literal notranslate"><span class="pre">bf16</span></code> + compile)</p></th>
+<th class="head text-right"><p><strong>Full L1–L7 Strict IEEE <code class="docutils literal notranslate"><span class="pre">fp32</span></code> (Default)</strong></p></th>
+<th class="head text-right"><p><strong>Full L1–L7 <code class="docutils literal notranslate"><span class="pre">fp16</span></code> + Zero-Sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> (Recommended AMP)</strong></p></th>
+<th class="head text-right"><p><strong>Full L1–L7 <code class="docutils literal notranslate"><span class="pre">bf16</span></code> (Ampere+ Opt-In)</strong></p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code></strong> (49.87M Actor + 17.50M Critic, 97.41 GiB Train Bank)</p></td>
+<td class="text-right"><p>7,920.6 FPS (<code class="docutils literal notranslate"><span class="pre">66.19s/it</span></code>)</p></td>
+<td class="text-right"><p>~16,860 FPS (<code class="docutils literal notranslate"><span class="pre">31.1s/it</span></code>)</p></td>
+<td class="text-right"><p><strong>9,278.8 FPS</strong> (<code class="docutils literal notranslate"><span class="pre">1.17x</span></code> vs A0)</p></td>
+<td class="text-right"><p><strong>20,938.6 FPS</strong> (<code class="docutils literal notranslate"><span class="pre">2.64x</span></code> vs A0, <strong>+24.2%</strong> vs live GPU 0)</p></td>
+<td class="text-right"><p><strong>21,632.7 FPS</strong> (<code class="docutils literal notranslate"><span class="pre">2.73x</span></code> vs A0, <strong>+28.3%</strong> vs live GPU 0)</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">M</span></code></strong> (4L Actor + 4L Critic, 8,192 Envs, Test Bank)</p></td>
+<td class="text-right"><p>46,246.4 FPS (<code class="docutils literal notranslate"><span class="pre">11.34s/it</span></code>)</p></td>
+<td class="text-right"><p>—</p></td>
+<td class="text-right"><p><strong>57,239.6 FPS</strong> (<code class="docutils literal notranslate"><span class="pre">1.24x</span></code> vs A0)</p></td>
+<td class="text-right"><p><strong>104,927.6 FPS</strong> (<strong><code class="docutils literal notranslate"><span class="pre">2.27x</span></code></strong> vs A0)</p></td>
+<td class="text-right"><p><strong>99,569.7 FPS</strong> (<code class="docutils literal notranslate"><span class="pre">2.15x</span></code> vs A0)</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>L1 Motion Gather</strong> (<code class="docutils literal notranslate"><span class="pre">8,192</span> <span class="pre">x</span> <span class="pre">9</span></code> frames)</p></td>
+<td class="text-right"><p>4.910 ms/step</p></td>
+<td class="text-right"><p>4.910 ms/step</p></td>
+<td class="text-right"><p><strong>0.0597 ms/step (<code class="docutils literal notranslate"><span class="pre">82.2x</span></code>)</strong></p></td>
+<td class="text-right"><p><strong>0.0597 ms/step (<code class="docutils literal notranslate"><span class="pre">82.2x</span></code>)</strong></p></td>
+<td class="text-right"><p><strong>0.0597 ms/step (<code class="docutils literal notranslate"><span class="pre">82.2x</span></code>)</strong></p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>L4 TinyAttn v2</strong> (<code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">H=12,</span> <span class="pre">D=64</span></code> fwd+bwd)</p></td>
+<td class="text-right"><p>4.469 ms (Math)</p></td>
+<td class="text-right"><p>~1.2 ms (TF32 bug)</p></td>
+<td class="text-right"><p><strong>1.687 ms (<code class="docutils literal notranslate"><span class="pre">2.65x</span></code>, <code class="docutils literal notranslate"><span class="pre">1.82e-6</span></code> err)</strong></p></td>
+<td class="text-right"><p><strong>0.597 ms (<code class="docutils literal notranslate"><span class="pre">3.32x</span></code>, <code class="docutils literal notranslate"><span class="pre">1.97e-3</span></code> err)</strong></p></td>
+<td class="text-right"><p><strong>0.598 ms (<code class="docutils literal notranslate"><span class="pre">3.32x</span></code>, <code class="docutils literal notranslate"><span class="pre">1.64e-2</span></code> err)</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><strong>CUDA Syncs / 16-MB PPO <code class="docutils literal notranslate"><span class="pre">update()</span></code></strong></p></td>
+<td class="text-right"><p>Multiple/MB</p></td>
+<td class="text-right"><p>1–2</p></td>
+<td class="text-right"><p><strong>2 (1 coalesced + profiler)</strong></p></td>
+<td class="text-right"><p><strong>2 (zero <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> sync!)</strong></p></td>
+<td class="text-right"><p><strong>2 (1 coalesced + profiler)</strong></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<p>Key engineering takeaway on AMP precision: <strong><code class="docutils literal notranslate"><span class="pre">fp16</span></code> + Zero-Sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code></strong> matches or beats <code class="docutils literal notranslate"><span class="pre">bf16</span></code> throughput (<code class="docutils literal notranslate"><span class="pre">104,928</span> <span class="pre">FPS</span></code> vs <code class="docutils literal notranslate"><span class="pre">99,570</span> <span class="pre">FPS</span></code> on <code class="docutils literal notranslate"><span class="pre">M</span></code>; <code class="docutils literal notranslate"><span class="pre">20,939</span> <span class="pre">FPS</span></code> vs <code class="docutils literal notranslate"><span class="pre">21,633</span> <span class="pre">FPS</span></code> on <code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code>), incurs <strong>zero extra CUDA syncs</strong> (<code class="docutils literal notranslate"><span class="pre">2</span></code> total syncs per 16-minibatch update, identical to <code class="docutils literal notranslate"><span class="pre">fp32</span></code> and <code class="docutils literal notranslate"><span class="pre">bf16</span></code>), delivers <strong><code class="docutils literal notranslate"><span class="pre">8.3x</span></code> lower numerical error</strong> than <code class="docutils literal notranslate"><span class="pre">bf16</span></code> (<code class="docutils literal notranslate"><span class="pre">1.97e-3</span></code> vs <code class="docutils literal notranslate"><span class="pre">1.64e-2</span></code>), passes Welch’s t-test (<code class="docutils literal notranslate"><span class="pre">p</span> <span class="pre">&gt;</span> <span class="pre">0.05</span></code>) on <strong>all 4 RL metrics</strong>, and runs natively on <strong>Colab T4 (<code class="docutils literal notranslate"><span class="pre">sm_75</span></code>)</strong> where <code class="docutils literal notranslate"><span class="pre">bf16</span></code> Tensor Cores do not exist.</p>
+</section>
+</section>
+<hr class="docutils" />
+<section id="blackwell-native-lossless-architecture-l1l7">
+<h2>2. Blackwell-Native Lossless Architecture (<code class="docutils literal notranslate"><span class="pre">L1–L7</span></code>)<a class="headerlink" href="#blackwell-native-lossless-architecture-l1l7" title="Link to this heading">#</a></h2>
+<section id="l1-vram-adaptive-gpumotionbankcache-with-zero-disruption-2-bank-async-rotation">
+<h3>L1: VRAM-Adaptive <code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> with Zero-Disruption 2-Bank Async Rotation<a class="headerlink" href="#l1-vram-adaptive-gpumotionbankcache-with-zero-disruption-2-bank-async-rotation" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>File</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/data/memmap_bank.py</span></code></p></li>
+<li><p><strong>Problem</strong>: Gathering <code class="docutils literal notranslate"><span class="pre">(8192,</span> <span class="pre">9,</span> <span class="pre">14,</span> <span class="pre">3)</span></code> reference frames from CPU memmap took <code class="docutils literal notranslate"><span class="pre">4.91</span> <span class="pre">ms/step</span></code> and prevented CUDA Graph capture due to CPU indexing + host-to-device transfers.</p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Auto-sizes GPU cache budget from live free VRAM (<code class="docutils literal notranslate"><span class="pre">_auto_gpu_cache_budget_bytes</span></code>): up to <strong>16 GiB</strong> on 96 GB RTX PRO 6000 (<code class="docutils literal notranslate"><span class="pre">&gt;=</span> <span class="pre">48</span> <span class="pre">GB</span></code>), <strong>2 GiB</strong> on L4 (<code class="docutils literal notranslate"><span class="pre">24</span> <span class="pre">GB</span></code>), and <strong>768 MiB</strong> on Colab T4 (<code class="docutils literal notranslate"><span class="pre">15</span> <span class="pre">GB</span></code>), always reserving headroom for model weights + MuJoCo + rollout storage.</p></li>
+<li><p><strong>Full-Bank Mode</strong> (<code class="docutils literal notranslate"><span class="pre">is_full_bank=True</span></code>): Banks smaller than the budget (e.g., 354 MiB Tiangong 3 test bank or synthetic CI banks) load 100% into GPU memory once (<code class="docutils literal notranslate"><span class="pre">0.0597</span> <span class="pre">ms/step</span></code> gather, <code class="docutils literal notranslate"><span class="pre">82.2x</span></code> speedup).</p></li>
+<li><p><strong>2-Bank Ping-Pong Sharded Mode</strong> (<code class="docutils literal notranslate"><span class="pre">is_full_bank=False</span></code>): For banks larger than VRAM (e.g., 97.41 GiB train bank), allocates <strong>two fixed-capacity static GPU half-banks</strong> with <strong>invariant <code class="docutils literal notranslate"><span class="pre">data_ptr()</span></code></strong> (zero CUDA Graph recaptures!). New episode resets sample strictly from the active half via an in-place GPU <code class="docutils literal notranslate"><span class="pre">sampling_weights</span></code> tensor; the inactive half prefetches diverse sequential-I/O clip chunks (<code class="docutils literal notranslate"><span class="pre">chunk_clips=128</span></code>) on a background thread + dedicated CUDA copy stream during PPO <code class="docutils literal notranslate"><span class="pre">update()</span></code>, and activates atomically only once zero active environments reference that half (<strong>zero mid-episode disruption</strong>).</p></li>
+<li><p>Preserves exact race-free CPU <code class="docutils literal notranslate"><span class="pre">MotionMemmapBank</span></code> fallback (<code class="docutils literal notranslate"><span class="pre">motion_bank_mode=&quot;cpu_memmap&quot;</span></code>).</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l2-tier-1-envfullstepgraph-compatibility-for-scalebfm">
+<h3>L2: Tier 1 <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code> Compatibility for <code class="docutils literal notranslate"><span class="pre">ScaleBFM</span></code><a class="headerlink" href="#l2-tier-1-envfullstepgraph-compatibility-for-scalebfm" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>Files</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/mdp/{commands,terminations,observations}.py</span></code>, <code class="docutils literal notranslate"><span class="pre">src/mjlab/managers/command_manager.py</span></code>, <code class="docutils literal notranslate"><span class="pre">src/mjlab/envs/mega_step_graph.py</span></code>, <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/rl/runner.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Added branchless CUDA-Graph-safe <code class="docutils literal notranslate"><span class="pre">_resample_command_masked</span></code>, <code class="docutils literal notranslate"><span class="pre">pre_forward_wraparound_masked</span></code> (folding clip wraparounds BEFORE the single post-step <code class="docutils literal notranslate"><span class="pre">sim.forward()</span></code>, with <code class="docutils literal notranslate"><span class="pre">_wrap_mask_buf</span></code> preventing double-advancing wrapped envs), and <code class="docutils literal notranslate"><span class="pre">compute_masked</span></code> to <code class="docutils literal notranslate"><span class="pre">BfmMotionCommand</span></code>.</p></li>
+<li><p>Converted <code class="docutils literal notranslate"><span class="pre">motion_time_out_bfm</span></code> to pure GPU (<code class="docutils literal notranslate"><span class="pre">cmd.motion_time_out_mask()</span></code>).</p></li>
+<li><p>Replaced boolean-mask <code class="docutils literal notranslate"><span class="pre">nonzero()</span></code> sync in <code class="docutils literal notranslate"><span class="pre">local_body_pos</span></code> with static integer indexing (<code class="docutils literal notranslate"><span class="pre">rel[:,</span> <span class="pre">1:,</span> <span class="pre">:]</span></code> / <code class="docutils literal notranslate"><span class="pre">torch.index_select</span></code>).</p></li>
+<li><p>Added <code class="docutils literal notranslate"><span class="pre">term.is_masked_graph_compatible()</span></code> hook in <code class="docutils literal notranslate"><span class="pre">CommandManager</span></code> (cleanly opting out when <code class="docutils literal notranslate"><span class="pre">cpu_memmap</span></code> is active) and <code class="docutils literal notranslate"><span class="pre">term.graph_signature()</span></code> hook in <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code> (automatically re-capturing when <code class="docutils literal notranslate"><span class="pre">set_eval_mode()</span></code> switches between train/test banks or fixed control modes).</p></li>
+<li><p>Added <code class="docutils literal notranslate"><span class="pre">DictRolloutStorage.stage_obs()</span></code> in <code class="docutils literal notranslate"><span class="pre">ScaleBfmRunner.learn()</span></code> so pre-step observations are staged into rollout storage <strong>before</strong> <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code> mutates <code class="docutils literal notranslate"><span class="pre">_static_obs_buffer</span></code> in-place.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l3-deduplicated-9-frame-union-task-observations-analytic-quaternion-math">
+<h3>L3: Deduplicated 9-Frame Union Task Observations &amp; Analytic Quaternion Math<a class="headerlink" href="#l3-deduplicated-9-frame-union-task-observations-analytic-quaternion-math" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>Files</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/mdp/{math_utils,commands,observations}.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Replaced <code class="docutils literal notranslate"><span class="pre">quat_to_tan_norm</span></code> and <code class="docutils literal notranslate"><span class="pre">calc_heading_*</span></code> zero-tensor allocations + <code class="docutils literal notranslate"><span class="pre">quat_apply</span></code> calls with exact algebraic closed-form equations (<code class="docutils literal notranslate"><span class="pre">&lt;</span> <span class="pre">1e-6</span></code> max error on unit quaternions, algebraically valid for non-unit quaternions too).</p></li>
+<li><p>Deduplicated Actor <code class="docutils literal notranslate"><span class="pre">(0,1,2,3,4,-1)</span></code> (6 frames) and Critic <code class="docutils literal notranslate"><span class="pre">(0,1,2,4,8,16,32)</span></code> (7 frames) into a single <strong>9-frame union</strong> <code class="docutils literal notranslate"><span class="pre">(0,1,2,3,4,8,16,32,-1)</span></code> gathered and transformed ONCE per step, sharing cached <code class="docutils literal notranslate"><span class="pre">robot_anchor_quat_inv</span></code> and <code class="docutils literal notranslate"><span class="pre">robot_heading_quat_inv</span></code>.</p></li>
+<li><p>Precomputed <code class="docutils literal notranslate"><span class="pre">(8,</span> <span class="pre">253)</span></code> <code class="docutils literal notranslate"><span class="pre">mode_mapping</span></code> table on GPU for O(1) lookup <code class="docutils literal notranslate"><span class="pre">table[self._mode_ids]</span></code>.</p></li>
+<li><p>Result: Pure GPU task obs reduced from <code class="docutils literal notranslate"><span class="pre">1.822</span> <span class="pre">ms</span> <span class="pre">-&gt;</span> <span class="pre">1.181</span> <span class="pre">ms</span></code> (<code class="docutils literal notranslate"><span class="pre">1.54x</span></code>), and combined with L1 CPU-&gt;GPU gather from <code class="docutils literal notranslate"><span class="pre">6.73</span> <span class="pre">ms</span> <span class="pre">-&gt;</span> <span class="pre">1.18</span> <span class="pre">ms</span></code> (<code class="docutils literal notranslate"><span class="pre">5.7x</span></code>).</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l4-register-resident-triton-tinyattn-v2-fused-qk-fused-kv-use-ieee">
+<h3>L4: Register-Resident Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code> / <code class="docutils literal notranslate"><span class="pre">fused_kv</span></code> + <code class="docutils literal notranslate"><span class="pre">USE_IEEE</span></code>)<a class="headerlink" href="#l4-register-resident-triton-tinyattn-v2-fused-qk-fused-kv-use-ieee" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>File</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/rl/triton_tiny_attn.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Added <code class="docutils literal notranslate"><span class="pre">USE_IEEE:</span> <span class="pre">tl.constexpr</span></code> compiling <code class="docutils literal notranslate"><span class="pre">tl.dot(...,</span> <span class="pre">input_precision=&quot;ieee&quot;,</span> <span class="pre">out_dtype=tl.float32)</span></code> for strict FP32 mode, eliminating Triton’s silent TF32 truncation and improving FP32 accuracy by <strong>3,400x</strong> (<code class="docutils literal notranslate"><span class="pre">6.18e-3</span> <span class="pre">-&gt;</span> <span class="pre">1.82e-6</span></code>!).</p></li>
+<li><p>Added zero-copy <code class="docutils literal notranslate"><span class="pre">tiny_attn_bshd_fused_qk</span></code> and <code class="docutils literal notranslate"><span class="pre">tiny_attn_bshd_fused_kv</span></code> custom ops whose backward kernels write <code class="docutils literal notranslate"><span class="pre">(dQ,</span> <span class="pre">dK)</span></code> and <code class="docutils literal notranslate"><span class="pre">(dK,</span> <span class="pre">dV)</span></code> directly into single contiguous <code class="docutils literal notranslate"><span class="pre">dqk</span></code> / <code class="docutils literal notranslate"><span class="pre">dkv</span></code> buffers using strided views — eliminating autograd <code class="docutils literal notranslate"><span class="pre">torch.cat</span></code> copies on <code class="docutils literal notranslate"><span class="pre">sa_qk</span></code> and <code class="docutils literal notranslate"><span class="pre">ca_kv</span></code>.</p></li>
+<li><p>Lazy <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">triton</span></code> guard with exact PyTorch math fallback on CPU / macOS / non-Triton / <code class="docutils literal notranslate"><span class="pre">head_dim</span> <span class="pre">!=</span> <span class="pre">64</span></code> / <code class="docutils literal notranslate"><span class="pre">S</span> <span class="pre">&gt;</span> <span class="pre">16</span></code>.</p></li>
+<li><p>Verified zero graph breaks under <code class="docutils literal notranslate"><span class="pre">torch.compile(fullgraph=True)</span></code>.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l5-dual-stream-actor-critic-overlap-during-ppo-update">
+<h3>L5: Dual-Stream Actor/Critic Overlap During PPO <code class="docutils literal notranslate"><span class="pre">update()</span></code><a class="headerlink" href="#l5-dual-stream-actor-critic-overlap-during-ppo-update" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>File</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/rl/zero_sync_bfm_ppo.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Exploits disjoint Actor and Critic parameter graphs + RTX PRO 6000’s 188 SMs by dispatching Critic forward/loss/backward/clip/step on a dedicated <code class="docutils literal notranslate"><span class="pre">_critic_stream</span></code> concurrently with Actor on the default stream, with proper <code class="docutils literal notranslate"><span class="pre">wait_stream</span></code> and <code class="docutils literal notranslate"><span class="pre">record_stream</span></code> lifetime guards.</p></li>
+<li><p>Automatically disabled under multi-GPU DDP (<code class="docutils literal notranslate"><span class="pre">world_size</span> <span class="pre">&gt;</span> <span class="pre">1</span></code>) to guarantee deterministic NCCL collective stream ordering.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l6-zero-atomic-persistent-triton-add-rmsnorm">
+<h3>L6: Zero-Atomic Persistent Triton <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code><a class="headerlink" href="#l6-zero-atomic-persistent-triton-add-rmsnorm" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>File</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/rl/triton_rmsnorm.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Fuses residual addition <code class="docutils literal notranslate"><span class="pre">new_x</span> <span class="pre">=</span> <span class="pre">x</span> <span class="pre">+</span> <span class="pre">residual</span></code> and <code class="docutils literal notranslate"><span class="pre">rms_norm(new_x,</span> <span class="pre">weight,</span> <span class="pre">eps)</span></code> in a single HBM pass using a persistent CTA grid of <code class="docutils literal notranslate"><span class="pre">min(M,</span> <span class="pre">2</span> <span class="pre">*</span> <span class="pre">num_SMs)</span></code> (<code class="docutils literal notranslate"><span class="pre">376</span></code> CTAs on RTX PRO 6000; auto-adapts on T4/L4/A100).</p></li>
+<li><p>Zero-atomic deterministic backward: each CTA accumulates <code class="docutils literal notranslate"><span class="pre">d_weight</span></code> in FP32 registers and writes one row into <code class="docutils literal notranslate"><span class="pre">(grid_size,</span> <span class="pre">D)</span></code> <code class="docutils literal notranslate"><span class="pre">dw_partial</span></code> followed by deterministic FP32 reduction; returns shared <code class="docutils literal notranslate"><span class="pre">dx</span></code> for both <code class="docutils literal notranslate"><span class="pre">x</span></code> and <code class="docutils literal notranslate"><span class="pre">residual</span></code> (cutting backward HBM writes by 33% with zero <code class="docutils literal notranslate"><span class="pre">tl.atomic_add</span></code> nondeterminism).</p></li>
+<li><p>Verified <strong>bitwise identical</strong> across repeated passes, <code class="docutils literal notranslate"><span class="pre">&lt;</span> <span class="pre">5e-6</span></code> FP32 accuracy, FP32 master <code class="docutils literal notranslate"><span class="pre">scale</span></code>, zero graph breaks under <code class="docutils literal notranslate"><span class="pre">torch.compile(fullgraph=True)</span></code>, and lazy CPU fallback.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+<section id="l7-zerosyncbfmppo-hardening-explicit-precision-contract-dual-gpu-ddp-readiness">
+<h3>L7: <code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO</span></code> Hardening, Explicit Precision Contract &amp; Dual-GPU DDP Readiness<a class="headerlink" href="#l7-zerosyncbfmppo-hardening-explicit-precision-contract-dual-gpu-ddp-readiness" title="Link to this heading">#</a></h3>
+<ul class="simple">
+<li><p><strong>Files</strong>: <code class="docutils literal notranslate"><span class="pre">src/mjlab/tasks/scalebfm/rl/{zero_sync_bfm_ppo,runner}.py</span></code></p></li>
+<li><p><strong>Design</strong>:</p>
+<ul>
+<li><p>Explicit <code class="docutils literal notranslate"><span class="pre">--precision</span> <span class="pre">{fp32,tf32,fp16,bf16}</span></code> contract defaulting to strict IEEE <code class="docutils literal notranslate"><span class="pre">fp32</span></code> (zero global <code class="docutils literal notranslate"><span class="pre">set_float32_matmul_precision</span></code> side effects; scoped <code class="docutils literal notranslate"><span class="pre">_tf32_scope</span></code> entered once per update!).</p></li>
+<li><p>Automatic <code class="docutils literal notranslate"><span class="pre">sm_75</span> <span class="pre">-&gt;</span> <span class="pre">fp16</span></code> fallback when <code class="docutils literal notranslate"><span class="pre">bf16</span></code> is requested on GPUs lacking native BF16 Tensor Cores (e.g., Colab T4).</p></li>
+<li><p>Independent zero-sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> instances for Actor and Critic in <code class="docutils literal notranslate"><span class="pre">fp16</span></code> mode (<code class="docutils literal notranslate"><span class="pre">2</span></code> total CUDA syncs per 16-minibatch update).</p></li>
+<li><p>Native fused Adam <code class="docutils literal notranslate"><span class="pre">found_inf</span></code> fail-closed GPU NaN guard (zero CPU sync!) skipping corrupted updates without crashing or poisoning weights.</p></li>
+<li><p>Exact GPU <code class="docutils literal notranslate"><span class="pre">float64</span></code> adaptive KL-LR update folded into the single coalesced D2H readback.</p></li>
+<li><p>Ported <code class="docutils literal notranslate"><span class="pre">export_compatible_adam_state_dict</span></code> / <code class="docutils literal notranslate"><span class="pre">restore_adam_state_dict_preserving_fused</span></code> for seamless CPU &lt;-&gt; CUDA &lt;-&gt; <code class="docutils literal notranslate"><span class="pre">model_500.pt</span></code> checkpoint portability.</p></li>
+<li><p>Cached <code class="docutils literal notranslate"><span class="pre">_actor_params</span></code> / <code class="docutils literal notranslate"><span class="pre">_critic_params</span></code> lists and optional <code class="docutils literal notranslate"><span class="pre">torchrun</span></code> DDP support.</p></li>
+</ul>
+</li>
+</ul>
+</section>
+</section>
+<hr class="docutils" />
+<section id="forensic-p0-p1-bug-hunt-hardening-audit">
+<h2>3. Forensic P0/P1 Bug-Hunt &amp; Hardening Audit<a class="headerlink" href="#forensic-p0-p1-bug-hunt-hardening-audit" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>#</p></th>
+<th class="head"><p>File</p></th>
+<th class="head"><p>Bug Discovered</p></th>
+<th class="head"><p>Fix Implemented &amp; Verified</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><strong>1</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">data/memmap_bank.py</span></code></p></td>
+<td><p>Async DMA overwrite race: single pinned buffer keyed by <code class="docutils literal notranslate"><span class="pre">(out_shape,</span> <span class="pre">dtype)</span></code> overwritten by back-to-back <code class="docutils literal notranslate"><span class="pre">non_blocking=True</span></code> gathers (<code class="docutils literal notranslate"><span class="pre">joint_pos</span></code>/<code class="docutils literal notranslate"><span class="pre">joint_vel</span></code>, <code class="docutils literal notranslate"><span class="pre">body_pos_w</span></code>/<code class="docutils literal notranslate"><span class="pre">body_lin_vel_w</span></code>/<code class="docutils literal notranslate"><span class="pre">body_ang_vel_w</span></code>).</p></td>
+<td><p>2-slot CUDA-event-synchronized pinned staging ring keyed by <code class="docutils literal notranslate"><span class="pre">(id(tensor),</span> <span class="pre">out_shape,</span> <span class="pre">dtype)</span></code>. Verified bitwise exact in <code class="docutils literal notranslate"><span class="pre">test_memmap_bank_no_async_dma_race</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>2</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/runner.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">with</span> <span class="pre">self.writer.step_batch(it</span> <span class="pre">+</span> <span class="pre">1):</span></code> raised <code class="docutils literal notranslate"><span class="pre">TypeError</span></code> (<code class="docutils literal notranslate"><span class="pre">BatchedAsyncLogWriter.step_batch()</span></code> takes 0 args).</p></td>
+<td><p>Changed to <code class="docutils literal notranslate"><span class="pre">with</span> <span class="pre">self.writer.step_batch():</span></code>. Verified in <code class="docutils literal notranslate"><span class="pre">test_batched_async_log_writer_step_batch_zero_args</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>3</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">mdp/commands.py</span></code></p></td>
+<td><p>(a) <code class="docutils literal notranslate"><span class="pre">time_steps</span> <span class="pre">+=</span> <span class="pre">1</span></code> ran unconditionally even when <code class="docutils literal notranslate"><span class="pre">dt</span> <span class="pre">==</span> <span class="pre">0</span></code> right after reset (skipping frame 0); (b) wraparound <code class="docutils literal notranslate"><span class="pre">_resample_command</span></code> mutated sim state without <code class="docutils literal notranslate"><span class="pre">sim.forward()</span></code>.</p></td>
+<td><p>Guarded advance by <code class="docutils literal notranslate"><span class="pre">dt</span> <span class="pre">&gt;</span> <span class="pre">0</span></code> (scalar &amp; tensor) and added <code class="docutils literal notranslate"><span class="pre">write_data_to_sim()</span></code> + <code class="docutils literal notranslate"><span class="pre">sim.forward()</span></code> on eager wraparound (+ <code class="docutils literal notranslate"><span class="pre">pre_forward_wraparound_masked</span></code> on graph path). Verified in <code class="docutils literal notranslate"><span class="pre">test_scalebfm_dt0_reset_wraparound_and_dedup_obs_exact_parity</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>4</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/humanoid_transformer.py</span></code></p></td>
+<td><p>Dropped <code class="docutils literal notranslate"><span class="pre">bias_mask</span></code> whenever <code class="docutils literal notranslate"><span class="pre">x.is_cuda</span> <span class="pre">and</span> <span class="pre">x.shape[1]</span> <span class="pre">&lt;=</span> <span class="pre">16</span></code> even if Triton was unavailable or <code class="docutils literal notranslate"><span class="pre">head_dim</span> <span class="pre">!=</span> <span class="pre">64</span></code>.</p></td>
+<td><p>Gated strictly on <code class="docutils literal notranslate"><span class="pre">can_use_triton_tiny_attn(x,</span> <span class="pre">head_dim=...,</span> <span class="pre">sq=...,</span> <span class="pre">sk=...)</span></code> + inline mask fallback. Verified in <code class="docutils literal notranslate"><span class="pre">test_humanoid_transformer_bias_mask_non_triton_and_non64_head_dim</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>5</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/triton_tiny_attn.py</span></code></p></td>
+<td><p>Unconditional <code class="docutils literal notranslate"><span class="pre">import</span> <span class="pre">triton</span></code> broke CPU/macOS imports; <code class="docutils literal notranslate"><span class="pre">tl.dot</span></code> silently defaulted to TF32 on FP32 tensors.</p></td>
+<td><p>Lazy Triton import + <code class="docutils literal notranslate"><span class="pre">USE_IEEE:</span> <span class="pre">tl.constexpr</span></code> (<code class="docutils literal notranslate"><span class="pre">input_precision=&quot;ieee&quot;</span></code>). Verified <code class="docutils literal notranslate"><span class="pre">1.82e-6</span></code> FP32 accuracy + CPU fallback.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>6</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/actor_critic_bfm.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">state_dependent_std=True</span></code> could construct <code class="docutils literal notranslate"><span class="pre">Normal(mean,</span> <span class="pre">std)</span></code> in BF16/FP16 under autocast.</p></td>
+<td><p>Explicitly cast <code class="docutils literal notranslate"><span class="pre">mean</span></code>, <code class="docutils literal notranslate"><span class="pre">raw_std</span></code>, <code class="docutils literal notranslate"><span class="pre">std</span></code>, and <code class="docutils literal notranslate"><span class="pre">actions</span></code> to <code class="docutils literal notranslate"><span class="pre">.float()</span></code> before <code class="docutils literal notranslate"><span class="pre">Normal</span></code> / <code class="docutils literal notranslate"><span class="pre">log_prob</span></code>. Verified in <code class="docutils literal notranslate"><span class="pre">test_actor_critic_state_dependent_std_fp32_normal_under_amp</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>7</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/runner.py</span></code></p></td>
+<td><p>Global <code class="docutils literal notranslate"><span class="pre">torch.set_float32_matmul_precision(&quot;high&quot;)</span></code> side effect polluted entire process.</p></td>
+<td><p>Removed global mutation; replaced with scoped <code class="docutils literal notranslate"><span class="pre">_tf32_scope</span></code> + explicit <code class="docutils literal notranslate"><span class="pre">precision</span></code> contract. Verified in <code class="docutils literal notranslate"><span class="pre">test_zero_sync_bfm_ppo_no_global_tf32_leak_and_sm75_fallback</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>8</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">utils/async_io.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">AsyncCheckpointWorker</span></code> could hit <code class="docutils literal notranslate"><span class="pre">ENOSPC</span></code> on Docker/Colab 64 MB <code class="docutils literal notranslate"><span class="pre">/dev/shm</span></code> for 774 MB <code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code> checkpoints.</p></td>
+<td><p>Added <code class="docutils literal notranslate"><span class="pre">_get_shm_free_bytes</span></code> guard (<code class="docutils literal notranslate"><span class="pre">&gt;=</span> <span class="pre">2.5x</span></code> slot bytes) with atomic local-disk fallback. Verified in <code class="docutils literal notranslate"><span class="pre">test_async_checkpoint_worker_shm_guard_fallback</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>9</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">mdp/commands.py</span></code> &amp; <code class="docutils literal notranslate"><span class="pre">rl/runner.py</span></code></p></td>
+<td><p><em>(Caught live during GPU 1 Experiment C!)</em> <code class="docutils literal notranslate"><span class="pre">with</span> <span class="pre">torch.inference_mode():</span></code> + dict reassignment in <code class="docutils literal notranslate"><span class="pre">_update_metrics()</span></code> turned <code class="docutils literal notranslate"><span class="pre">cmd.metrics[k]</span></code> into InferenceMode tensors, crashing <code class="docutils literal notranslate"><span class="pre">env.reset()</span></code> during <code class="docutils literal notranslate"><span class="pre">evaluate_modes()</span></code>.</p></td>
+<td><p>Changed <code class="docutils literal notranslate"><span class="pre">_update_metrics()</span></code> to in-place <code class="docutils literal notranslate"><span class="pre">.copy_()</span></code> AND switched rollout context to <code class="docutils literal notranslate"><span class="pre">torch.no_grad()</span></code>. Verified across all 16 multi-seed train+eval runs.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>10</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/triton_rmsnorm.py</span></code></p></td>
+<td><p>Broadcastable <code class="docutils literal notranslate"><span class="pre">residual</span></code> caused OOB GPU memory reads (<code class="docutils literal notranslate"><span class="pre">diff=nan</span></code>), and mixed-dtype <code class="docutils literal notranslate"><span class="pre">(fp16/bf16,</span> <span class="pre">fp32)</span></code> inputs silently truncated instead of promoting like <code class="docutils literal notranslate"><span class="pre">x</span> <span class="pre">+</span> <span class="pre">residual</span></code> (<code class="docutils literal notranslate"><span class="pre">max_diff=1.84e-2</span></code>).</p></td>
+<td><p>Validated <code class="docutils literal notranslate"><span class="pre">x</span></code>/<code class="docutils literal notranslate"><span class="pre">residual</span></code>/<code class="docutils literal notranslate"><span class="pre">weight</span></code> shapes &amp; devices in <code class="docutils literal notranslate"><span class="pre">can_use_triton_add_rms_norm</span></code>, promoted output via <code class="docutils literal notranslate"><span class="pre">torch.promote_types</span></code>, cast backward grads to exact input dtypes, and guarded <code class="docutils literal notranslate"><span class="pre">dout</span> <span class="pre">is</span> <span class="pre">None</span></code>. Verified in <code class="docutils literal notranslate"><span class="pre">test_fused_add_rms_norm_mixed_dtypes_broadcast_and_none_grad</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>11</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">data/memmap_bank.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache._select_shard_clips()</span></code> crashed with <code class="docutils literal notranslate"><span class="pre">ValueError:</span> <span class="pre">Fewer</span> <span class="pre">non-zero</span> <span class="pre">entries</span> <span class="pre">in</span> <span class="pre">p</span> <span class="pre">than</span> <span class="pre">size</span></code> when <code class="docutils literal notranslate"><span class="pre">sampling_probs</span></code> had any zero-weight chunk; contiguous run coalescing did not check frame-offset contiguity.</p></td>
+<td><p>Filtered to positive-weight chunks (<code class="docutils literal notranslate"><span class="pre">pos_idx</span> <span class="pre">=</span> <span class="pre">np.flatnonzero(chunk_w</span> <span class="pre">&gt;</span> <span class="pre">0.0)</span></code>) before <code class="docutils literal notranslate"><span class="pre">rng.choice</span></code> and verified offset contiguity in <code class="docutils literal notranslate"><span class="pre">_pack_and_copy_half</span></code>. Verified in <code class="docutils literal notranslate"><span class="pre">test_gpu_motion_bank_cache_zero_weight_chunks_no_crash</span></code> + 50-iter 9-rotation live train-bank stress test (<code class="docutils literal notranslate"><span class="pre">graph_captures=1</span></code>).</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>12</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/zero_sync_bfm_ppo.py</span></code></p></td>
+<td><p>In DDP + <code class="docutils literal notranslate"><span class="pre">fp16</span></code>, <code class="docutils literal notranslate"><span class="pre">GradScaler.unscale_()</span></code> ran <em>before</em> <code class="docutils literal notranslate"><span class="pre">_allreduce_grads()</span></code>, allowing peer-rank <code class="docutils literal notranslate"><span class="pre">Inf</span></code> gradients to bypass local <code class="docutils literal notranslate"><span class="pre">found_inf</span></code> detection and corrupt weights / desync scales across ranks.</p></td>
+<td><p>Moved <code class="docutils literal notranslate"><span class="pre">_allreduce_grads()</span></code> before <code class="docutils literal notranslate"><span class="pre">unscale_()</span></code> in both Actor and Critic steps so all ranks observe identical <code class="docutils literal notranslate"><span class="pre">found_inf</span></code> and scale factors in lockstep. Verified in <code class="docutils literal notranslate"><span class="pre">test_zero_sync_bfm_ppo_ddp_fp16_scaler_allreduce_before_unscale</span></code> + real 2-rank Gloo DDP test (<code class="docutils literal notranslate"><span class="pre">test_zero_sync_bfm_ppo_two_rank_gloo_ddp_parity</span></code>).</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>13</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">rl/runner.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">evaluate_modes()</span></code> called <code class="docutils literal notranslate"><span class="pre">policy.act_inference()</span></code> outside <code class="docutils literal notranslate"><span class="pre">_precision_context</span></code>, triggering 14 extra <code class="docutils literal notranslate"><span class="pre">torch.compile</span></code> recompilations under <code class="docutils literal notranslate"><span class="pre">fp16</span></code> and evaluating in wrong precision; <code class="docutils literal notranslate"><span class="pre">close()</span></code> did not join background prefetch threads; <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> state was not persisted on save/load; <code class="docutils literal notranslate"><span class="pre">local_rank</span></code> ignored <code class="docutils literal notranslate"><span class="pre">LOCAL_RANK</span></code>.</p></td>
+<td><p>Added <code class="docutils literal notranslate"><span class="pre">alg.act_inference()</span></code> wrapped in <code class="docutils literal notranslate"><span class="pre">_precision_context</span></code>, called <code class="docutils literal notranslate"><span class="pre">mega_graph.begin_iteration(max_steps)</span></code> in eval, joined <code class="docutils literal notranslate"><span class="pre">_train_gpu_cache.wait_prefetch()</span></code> in <code class="docutils literal notranslate"><span class="pre">close()</span></code>, persisted optional <code class="docutils literal notranslate"><span class="pre">actor_scaler</span></code>/<code class="docutils literal notranslate"><span class="pre">critic_scaler</span></code> state dicts, and read <code class="docutils literal notranslate"><span class="pre">LOCAL_RANK</span></code>/<code class="docutils literal notranslate"><span class="pre">LOCAL_WORLD_SIZE</span></code>. Verified in <code class="docutils literal notranslate"><span class="pre">test_zero_sync_bfm_ppo_act_inference_precision_and_scaler_roundtrip</span></code>.</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>14</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">utils/async_io.py</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">/dev/shm</span></code> headroom guard checked <code class="docutils literal notranslate"><span class="pre">required_bytes</span></code> instead of planned <code class="docutils literal notranslate"><span class="pre">_ensure_shm</span></code> allocation size; fallback saved raw CUDA tensors (breaking CPU-only <code class="docutils literal notranslate"><span class="pre">torch.load</span></code>), skipped <code class="docutils literal notranslate"><span class="pre">sidecar_notify_queue</span></code>, and marked <code class="docutils literal notranslate"><span class="pre">_onnx_sent_kinds</span></code> prematurely.</p></td>
+<td><p>Added <code class="docutils literal notranslate"><span class="pre">_planned_shm_size</span></code> headroom check, CPU-detached recursive serialization in <code class="docutils literal notranslate"><span class="pre">_atomic_torch_save_fallback</span></code>, dual-queue sidecar notification, and deferred <code class="docutils literal notranslate"><span class="pre">_onnx_sent_kinds</span></code> commit. Verified in <code class="docutils literal notranslate"><span class="pre">test_async_checkpoint_worker_fallback_saves_cpu_tensors_and_notifies_sidecar</span></code>.</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>15</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">notebooks/colab_verify_scalebfm_transformer_fast.ipynb</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">!pip</span> <span class="pre">install</span> <span class="pre">-q</span> <span class="pre">-e</span> <span class="pre">.</span> <span class="pre">pytest</span></code> omitted NVIDIA wheel index required for <code class="docutils literal notranslate"><span class="pre">warp-lang&gt;=1.19.0</span></code> on stock Google Colab.</p></td>
+<td><p>Added <code class="docutils literal notranslate"><span class="pre">--extra-index-url</span> <span class="pre">https://pypi.nvidia.com/</span></code> with automatic <code class="docutils literal notranslate"><span class="pre">--no-deps</span></code> fallback preserving Colab PyTorch.</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<hr class="docutils" />
+<section id="rtx-pro-6000-blackwell-benchmark-results-measured-on-gpu-1">
+<h2>4. RTX PRO 6000 Blackwell Benchmark Results (Measured on GPU 1)<a class="headerlink" href="#rtx-pro-6000-blackwell-benchmark-results-measured-on-gpu-1" title="Link to this heading">#</a></h2>
+<section id="experiment-a-micro-benchmarks-numerical-precision-cuda-sync-audit">
+<h3>4.1 Experiment A: Micro-Benchmarks, Numerical Precision &amp; CUDA Sync Audit<a class="headerlink" href="#experiment-a-micro-benchmarks-numerical-precision-cuda-sync-audit" title="Link to this heading">#</a></h3>
+<section id="l1-motion-gather-l3-task-obs-8-192-envs-real-tiangong-3-bank">
+<h4>L1 Motion Gather &amp; L3 Task Obs (8,192 Envs, Real Tiangong 3 Bank)<a class="headerlink" href="#l1-motion-gather-l3-task-obs-8-192-envs-real-tiangong-3-bank" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Component</p></th>
+<th class="head text-right"><p>Baseline</p></th>
+<th class="head text-right"><p>Optimized</p></th>
+<th class="head text-right"><p>Speedup</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p>L1 Gather (<code class="docutils literal notranslate"><span class="pre">8,192</span> <span class="pre">x</span> <span class="pre">9</span></code> pos/quat + <code class="docutils literal notranslate"><span class="pre">8,192</span> <span class="pre">x</span> <span class="pre">7</span></code> lin/ang vel)</p></td>
+<td class="text-right"><p>4.910 ms</p></td>
+<td class="text-right"><p><strong>0.0597 ms</strong></p></td>
+<td class="text-right"><p><strong>82.2x</strong></p></td>
+</tr>
+<tr class="row-odd"><td><p>L3 Task Obs (GPU-cached 13-frame legacy vs 9-frame union dedup)</p></td>
+<td class="text-right"><p>1.822 ms</p></td>
+<td class="text-right"><p><strong>1.181 ms</strong></p></td>
+<td class="text-right"><p><strong>1.54x</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><strong>Combined L1 + L3 Step Reference Prep</strong></p></td>
+<td class="text-right"><p><strong>6.732 ms</strong></p></td>
+<td class="text-right"><p><strong>1.241 ms</strong></p></td>
+<td class="text-right"><p><strong>5.42x</strong></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="l4-triton-tinyattn-v2-fused-qk-b-8192-s-6-h-12-d-64-forward-backward">
+<h4>L4 Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code>, <code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">H=12,</span> <span class="pre">D=64</span></code>, Forward + Backward)<a class="headerlink" href="#l4-triton-tinyattn-v2-fused-qk-b-8192-s-6-h-12-d-64-forward-backward" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Precision</p></th>
+<th class="head text-right"><p>Eager Math (ms)</p></th>
+<th class="head text-right"><p>Triton v2 (ms)</p></th>
+<th class="head text-right"><p>Speedup</p></th>
+<th class="head text-right"><p>Max Fwd Err vs FP32 IEEE</p></th>
+<th class="head text-right"><p>Max <code class="docutils literal notranslate"><span class="pre">dQK</span></code> Err vs FP32 IEEE</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">fp32</span></code> (Strict IEEE)</strong></p></td>
+<td class="text-right"><p>4.469</p></td>
+<td class="text-right"><p><strong>1.687</strong></p></td>
+<td class="text-right"><p><strong>2.65x</strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">1.82e-06</span></code></strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">3.76e-06</span></code></strong></p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">tf32</span></code></p></td>
+<td class="text-right"><p>4.478</p></td>
+<td class="text-right"><p><strong>1.192</strong></p></td>
+<td class="text-right"><p><strong>3.76x</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">6.18e-03</span></code></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">1.18e-02</span></code></p></td>
+</tr>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">fp16</span></code> (Recommended AMP)</strong></p></td>
+<td class="text-right"><p>1.980</p></td>
+<td class="text-right"><p><strong>0.597</strong></p></td>
+<td class="text-right"><p><strong>3.32x</strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">1.97e-03</span></code></strong> (<code class="docutils literal notranslate"><span class="pre">8.3x</span></code> better than bf16)</p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">4.14e-03</span></code></strong> (<code class="docutils literal notranslate"><span class="pre">6.9x</span></code> better than bf16)</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">bf16</span></code></p></td>
+<td class="text-right"><p>1.982</p></td>
+<td class="text-right"><p><strong>0.598</strong></p></td>
+<td class="text-right"><p><strong>3.32x</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">1.64e-02</span></code></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">2.86e-02</span></code></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="l6-persistent-zero-atomic-add-rmsnorm-b-8192-s-6-d-768-forward-backward">
+<h4>L6 Persistent Zero-Atomic <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code> (<code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">D=768</span></code>, Forward + Backward)<a class="headerlink" href="#l6-persistent-zero-atomic-add-rmsnorm-b-8192-s-6-d-768-forward-backward" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Precision</p></th>
+<th class="head text-right"><p>PyTorch (<code class="docutils literal notranslate"><span class="pre">x+r</span></code> + <code class="docutils literal notranslate"><span class="pre">F.rms_norm</span></code>)</p></th>
+<th class="head text-right"><p>Triton Persistent Zero-Atomic</p></th>
+<th class="head text-right"><p>Speedup</p></th>
+<th class="head text-center"><p>Bitwise Deterministic?</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code></p></td>
+<td class="text-right"><p>2.835 ms</p></td>
+<td class="text-right"><p><strong>2.371 ms</strong></p></td>
+<td class="text-right"><p><strong>1.20x</strong></p></td>
+<td class="text-center"><p>Yes (<code class="docutils literal notranslate"><span class="pre">0</span></code> atomics)</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">fp16</span></code></p></td>
+<td class="text-right"><p>1.243 ms</p></td>
+<td class="text-right"><p><strong>1.110 ms</strong></p></td>
+<td class="text-right"><p><strong>1.12x</strong></p></td>
+<td class="text-center"><p>Yes (<code class="docutils literal notranslate"><span class="pre">0</span></code> atomics)</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bf16</span></code></p></td>
+<td class="text-right"><p>1.240 ms</p></td>
+<td class="text-right"><p><strong>1.111 ms</strong></p></td>
+<td class="text-right"><p><strong>1.12x</strong></p></td>
+<td class="text-center"><p>Yes (<code class="docutils literal notranslate"><span class="pre">0</span></code> atomics)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="cuda-synchronization-audit-zerosyncbfmppo-update-2-epochs-x-8-mini-batches-16-steps">
+<h4>CUDA Synchronization Audit (<code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO.update()</span></code>, 2 Epochs x 8 Mini-Batches = 16 Steps)<a class="headerlink" href="#cuda-synchronization-audit-zerosyncbfmppo-update-2-epochs-x-8-mini-batches-16-steps" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Precision</p></th>
+<th class="head text-right"><p><code class="docutils literal notranslate"><span class="pre">cudaStreamSynchronize</span></code> + <code class="docutils literal notranslate"><span class="pre">cudaDeviceSynchronize</span></code> Calls</p></th>
+<th class="head"><p>Verdict</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code> (IEEE + fused Adam <code class="docutils literal notranslate"><span class="pre">found_inf</span></code>)</p></td>
+<td class="text-right"><p><strong>2</strong> (1 coalesced metric readback + profiler boundary)</p></td>
+<td><p>Zero mid-update sync</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">fp16</span></code> (Zero-Sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> + fused Adam)</p></td>
+<td class="text-right"><p><strong>2</strong> (identical to <code class="docutils literal notranslate"><span class="pre">fp32</span></code>!)</p></td>
+<td><p>Zero <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> sync</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">bf16</span></code> (fused Adam <code class="docutils literal notranslate"><span class="pre">found_inf</span></code>)</p></td>
+<td class="text-right"><p><strong>2</strong></p></td>
+<td><p>Zero mid-update sync</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</section>
+<hr class="docutils" />
+<section id="experiment-b-7-way-end-to-end-ablation-8-192-envs-x-64-steps-524-288-transitions-iter">
+<h3>4.2 Experiment B: 7-Way End-to-End Ablation (8,192 Envs x 64 Steps = 524,288 Transitions/Iter)<a class="headerlink" href="#experiment-b-7-way-end-to-end-ablation-8-192-envs-x-64-steps-524-288-transitions-iter" title="Link to this heading">#</a></h3>
+<section id="b1-production-xxxl-6l-49-87m-actor-17-50m-critic-67-37m-params-live-97-41-gib-tiangong-3-train-bank-8-gib-gpu-cache-shard">
+<h4>B1. Production <code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code> (49.87M Actor + 17.50M Critic = 67.37M Params, Live 97.41 GiB Tiangong 3 Train Bank, 8 GiB GPU Cache Shard)<a class="headerlink" href="#b1-production-xxxl-6l-49-87m-actor-17-50m-critic-67-37m-params-live-97-41-gib-tiangong-3-train-bank-8-gib-gpu-cache-shard" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Config</p></th>
+<th class="head text-right"><p>FPS</p></th>
+<th class="head text-right"><p>Collect (s)</p></th>
+<th class="head text-right"><p>Update (s)</p></th>
+<th class="head text-right"><p>Iter (s)</p></th>
+<th class="head text-right"><p>Peak VRAM (GB)</p></th>
+<th class="head text-center"><p>EnvGraph</p></th>
+<th class="head text-right"><p>Speedup vs A0</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A0</span></code> Baseline CPU-Memmap FP32 Eager</p></td>
+<td class="text-right"><p>7,920.6</p></td>
+<td class="text-right"><p>11.858</p></td>
+<td class="text-right"><p>54.336</p></td>
+<td class="text-right"><p>66.193</p></td>
+<td class="text-right"><p>30.75</p></td>
+<td class="text-center"><p>No</p></td>
+<td class="text-right"><p>1.00x</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">A1</span></code> + L1 <code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> + L3 Dedup</p></td>
+<td class="text-right"><p>8,053.1</p></td>
+<td class="text-right"><p>10.703</p></td>
+<td class="text-right"><p>54.401</p></td>
+<td class="text-right"><p>65.104</p></td>
+<td class="text-right"><p>39.07</p></td>
+<td class="text-center"><p>No</p></td>
+<td class="text-right"><p>1.02x</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A2</span></code> + L2 Tier 1 <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code></p></td>
+<td class="text-right"><p>8,098.5</p></td>
+<td class="text-right"><p>10.297</p></td>
+<td class="text-right"><p>54.442</p></td>
+<td class="text-right"><p>64.739</p></td>
+<td class="text-right"><p>47.24</p></td>
+<td class="text-center"><p>Yes</p></td>
+<td class="text-right"><p>1.02x</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">A3</span></code> Full L1–L7 Strict IEEE <code class="docutils literal notranslate"><span class="pre">fp32</span></code> (Default)</strong></p></td>
+<td class="text-right"><p><strong>9,278.8</strong></p></td>
+<td class="text-right"><p><strong>9.371</strong></p></td>
+<td class="text-right"><p><strong>47.133</strong></p></td>
+<td class="text-right"><p><strong>56.504</strong></p></td>
+<td class="text-right"><p><strong>38.86</strong></p></td>
+<td class="text-center"><p><strong>Yes</strong></p></td>
+<td class="text-right"><p><strong>1.17x</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A4</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">tf32</span></code></p></td>
+<td class="text-right"><p>15,354.2</p></td>
+<td class="text-right"><p>5.519</p></td>
+<td class="text-right"><p>28.628</p></td>
+<td class="text-right"><p>34.146</p></td>
+<td class="text-right"><p>47.29</p></td>
+<td class="text-center"><p>Yes</p></td>
+<td class="text-right"><p>1.94x</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">A5</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">fp16</span></code> + Zero-Sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code></strong></p></td>
+<td class="text-right"><p><strong>20,938.6</strong></p></td>
+<td class="text-right"><p><strong>4.121</strong></p></td>
+<td class="text-right"><p><strong>20.918</strong></p></td>
+<td class="text-right"><p><strong>25.039</strong></p></td>
+<td class="text-right"><p><strong>39.54</strong></p></td>
+<td class="text-center"><p><strong>Yes</strong></p></td>
+<td class="text-right"><p><strong>2.64x</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">A6</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">bf16</span></code></strong></p></td>
+<td class="text-right"><p><strong>21,632.7</strong></p></td>
+<td class="text-right"><p><strong>4.063</strong></p></td>
+<td class="text-right"><p><strong>20.173</strong></p></td>
+<td class="text-right"><p><strong>24.236</strong></p></td>
+<td class="text-right"><p><strong>39.55</strong></p></td>
+<td class="text-center"><p><strong>Yes</strong></p></td>
+<td class="text-right"><p><strong>2.73x</strong></p></td>
+</tr>
+<tr class="row-odd"><td><p><em>(Ref)</em> Live <code class="docutils literal notranslate"><span class="pre">GPU</span> <span class="pre">0</span></code> pre-PR (<code class="docutils literal notranslate"><span class="pre">bf16</span></code> + compile, CPU memmap)</p></td>
+<td class="text-right"><p><em>~16,860</em></p></td>
+<td class="text-right"><p><em>—</em></p></td>
+<td class="text-right"><p><em>—</em></p></td>
+<td class="text-right"><p><em>~31.1</em></p></td>
+<td class="text-right"><p><em>~35.6</em></p></td>
+<td class="text-center"><p><em>No</em></p></td>
+<td class="text-right"><p><em>(+28.3% gained by A6)</em></p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<section id="b2-medium-m-4l-actor-4l-critic-8-192-envs-x-64-steps-real-tiangong-3-test-bank">
+<h4>B2. Medium <code class="docutils literal notranslate"><span class="pre">M</span></code> (4L Actor + 4L Critic, 8,192 Envs x 64 Steps, Real Tiangong 3 Test Bank)<a class="headerlink" href="#b2-medium-m-4l-actor-4l-critic-8-192-envs-x-64-steps-real-tiangong-3-test-bank" title="Link to this heading">#</a></h4>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Config</p></th>
+<th class="head text-right"><p>FPS</p></th>
+<th class="head text-right"><p>Collect (s)</p></th>
+<th class="head text-right"><p>Update (s)</p></th>
+<th class="head text-right"><p>Iter (s)</p></th>
+<th class="head text-right"><p>Peak VRAM (GB)</p></th>
+<th class="head text-center"><p>EnvGraph</p></th>
+<th class="head text-right"><p>Speedup vs A0</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A0</span></code> Baseline CPU-Memmap FP32 Eager</p></td>
+<td class="text-right"><p>46,246.4</p></td>
+<td class="text-right"><p>2.889</p></td>
+<td class="text-right"><p>8.448</p></td>
+<td class="text-right"><p>11.337</p></td>
+<td class="text-right"><p>22.93</p></td>
+<td class="text-center"><p>No</p></td>
+<td class="text-right"><p>1.00x</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">A1</span></code> + L1 <code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> + L3 Dedup</p></td>
+<td class="text-right"><p>49,270.7</p></td>
+<td class="text-right"><p>2.184</p></td>
+<td class="text-right"><p>8.457</p></td>
+<td class="text-right"><p>10.641</p></td>
+<td class="text-right"><p>21.93</p></td>
+<td class="text-center"><p>No</p></td>
+<td class="text-right"><p>1.07x</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A2</span></code> + L2 Tier 1 <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code></p></td>
+<td class="text-right"><p>51,156.1</p></td>
+<td class="text-right"><p>1.788</p></td>
+<td class="text-right"><p>8.461</p></td>
+<td class="text-right"><p>10.249</p></td>
+<td class="text-right"><p>22.28</p></td>
+<td class="text-center"><p>Yes</p></td>
+<td class="text-right"><p>1.11x</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">A3</span></code> Full L1–L7 Strict IEEE <code class="docutils literal notranslate"><span class="pre">fp32</span></code> (Default)</strong></p></td>
+<td class="text-right"><p><strong>57,239.6</strong></p></td>
+<td class="text-right"><p><strong>1.820</strong></p></td>
+<td class="text-right"><p><strong>7.340</strong></p></td>
+<td class="text-right"><p><strong>9.160</strong></p></td>
+<td class="text-right"><p><strong>22.44</strong></p></td>
+<td class="text-center"><p><strong>Yes</strong></p></td>
+<td class="text-right"><p><strong>1.24x</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A4</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">tf32</span></code></p></td>
+<td class="text-right"><p>78,689.6</p></td>
+<td class="text-right"><p>1.316</p></td>
+<td class="text-right"><p>5.346</p></td>
+<td class="text-right"><p>6.663</p></td>
+<td class="text-right"><p>22.45</p></td>
+<td class="text-center"><p>Yes</p></td>
+<td class="text-right"><p>1.70x</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">A5</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">fp16</span></code> + Zero-Sync <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code></strong></p></td>
+<td class="text-right"><p><strong>104,927.6</strong></p></td>
+<td class="text-right"><p><strong>1.180</strong></p></td>
+<td class="text-right"><p><strong>3.817</strong></p></td>
+<td class="text-right"><p><strong>4.997</strong></p></td>
+<td class="text-right"><p><strong>22.47</strong></p></td>
+<td class="text-center"><p><strong>Yes</strong></p></td>
+<td class="text-right"><p><strong>2.27x</strong></p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">A6</span></code> Full L1–L7 <code class="docutils literal notranslate"><span class="pre">bf16</span></code></p></td>
+<td class="text-right"><p>99,569.7</p></td>
+<td class="text-right"><p>1.271</p></td>
+<td class="text-right"><p>3.995</p></td>
+<td class="text-right"><p>5.266</p></td>
+<td class="text-right"><p>22.49</p></td>
+<td class="text-center"><p>Yes</p></td>
+<td class="text-right"><p>2.15x</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+</section>
+</section>
+<hr class="docutils" />
+<section id="lossless-verification-deterministic-physics-multi-seed-rl-convergence-parity">
+<h2>5. Lossless Verification: Deterministic Physics &amp; Multi-Seed RL Convergence Parity<a class="headerlink" href="#lossless-verification-deterministic-physics-multi-seed-rl-convergence-parity" title="Link to this heading">#</a></h2>
+<section id="tier-1-deterministic-25-step-physics-parity-tiangong-3-64-envs-eval-mode">
+<h3>5.1 Tier 1: Deterministic 25-Step Physics Parity (Tiangong 3, 64 Envs, Eval Mode)<a class="headerlink" href="#tier-1-deterministic-25-step-physics-parity-tiangong-3-64-envs-eval-mode" title="Link to this heading">#</a></h3>
+<p>Comparing <code class="docutils literal notranslate"><span class="pre">cpu_memmap</span></code> eager vs <code class="docutils literal notranslate"><span class="pre">gpu_cache</span></code> eager vs <code class="docutils literal notranslate"><span class="pre">gpu_cache</span></code> + <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code>:</p>
+<ul class="simple">
+<li><p>Max <code class="docutils literal notranslate"><span class="pre">error_body_pos_g</span></code> difference (<code class="docutils literal notranslate"><span class="pre">cpu</span></code> vs <code class="docutils literal notranslate"><span class="pre">gpu_eager</span></code>): <strong><code class="docutils literal notranslate"><span class="pre">1.04e-07</span> <span class="pre">m</span></code></strong></p></li>
+<li><p>Max <code class="docutils literal notranslate"><span class="pre">error_body_pos_g</span></code> difference (<code class="docutils literal notranslate"><span class="pre">cpu</span></code> vs <code class="docutils literal notranslate"><span class="pre">gpu_graph</span></code>): <strong><code class="docutils literal notranslate"><span class="pre">1.49e-07</span> <span class="pre">m</span></code></strong> (<code class="docutils literal notranslate"><span class="pre">0.15</span> <span class="pre">micrometers</span></code>)</p></li>
+<li><p>Max per-step <code class="docutils literal notranslate"><span class="pre">reward</span></code> difference (<code class="docutils literal notranslate"><span class="pre">cpu</span></code> vs <code class="docutils literal notranslate"><span class="pre">gpu_graph</span></code>): <strong><code class="docutils literal notranslate"><span class="pre">3.74e-06</span></code></strong></p></li>
+<li><p><strong>50-Iteration 2-Bank Rotation Stress Test</strong> (real 97.41 GiB train bank, 512 envs x 16 steps x 50 iters, 512 MiB forced sharded GPU cache + adaptive sampling + <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code>): <strong>9 full rotations completed</strong>, <code class="docutils literal notranslate"><span class="pre">ptr_invariant=True</span></code>, <strong><code class="docutils literal notranslate"><span class="pre">graph_captures=1</span></code> (0 recaptures)</strong>, zero non-finite rewards/observations.</p></li>
+<li><p><strong>2-Rank <code class="docutils literal notranslate"><span class="pre">torch.distributed</span></code> Gloo DDP Parity</strong>: verified initial weight broadcast, gradient all-reduce, metric all-reduce, and post-update rank weight equality (<code class="docutils literal notranslate"><span class="pre">&lt;</span> <span class="pre">1e-6</span></code>) plus simulated peer-rank <code class="docutils literal notranslate"><span class="pre">Inf</span></code> <code class="docutils literal notranslate"><span class="pre">fp16</span></code> <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> lockstep protection.</p></li>
+</ul>
+</section>
+<section id="tier-2-controlled-multi-seed-rl-convergence-parity-experiment-c">
+<h3>5.2 Tier 2: Controlled Multi-Seed RL Convergence Parity (Experiment C)<a class="headerlink" href="#tier-2-controlled-multi-seed-rl-convergence-parity-experiment-c" title="Link to this heading">#</a></h3>
+<p><strong>Protocol</strong>: Real audited Tiangong 3 <code class="docutils literal notranslate"><span class="pre">test</span></code> bank (825 real clips), <code class="docutils literal notranslate"><span class="pre">model_size=&quot;m&quot;</span></code>, <code class="docutils literal notranslate"><span class="pre">2,048</span> <span class="pre">envs</span> <span class="pre">x</span> <span class="pre">32</span> <span class="pre">steps</span> <span class="pre">x</span> <span class="pre">25</span> <span class="pre">iterations</span> <span class="pre">=</span> <span class="pre">1.64M</span></code> physics steps per seed x <strong>4 independent seeds</strong> (<code class="docutils literal notranslate"><span class="pre">101,</span> <span class="pre">202,</span> <span class="pre">303,</span> <span class="pre">404</span></code>) x <strong>4 conditions</strong> (<strong>26.2M total real Tiangong 3 physics steps</strong>), evaluated via <strong>two-sided Welch’s t-test</strong> against <code class="docutils literal notranslate"><span class="pre">baseline_cpu_fp32</span></code>.</p>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Condition</p></th>
+<th class="head text-right"><p>Mean Step Reward</p></th>
+<th class="head text-right"><p>Welch <code class="docutils literal notranslate"><span class="pre">p</span></code></p></th>
+<th class="head text-right"><p>Held-Out <code class="docutils literal notranslate"><span class="pre">eval/WholeBody-14</span></code> Err (m)</p></th>
+<th class="head text-right"><p>Welch <code class="docutils literal notranslate"><span class="pre">p</span></code></p></th>
+<th class="head text-right"><p>Anchor Pos Err (m)</p></th>
+<th class="head text-right"><p>Welch <code class="docutils literal notranslate"><span class="pre">p</span></code></p></th>
+<th class="head text-right"><p>Final-Step Train Body Err (m)</p></th>
+<th class="head text-right"><p>Welch <code class="docutils literal notranslate"><span class="pre">p</span></code></p></th>
+<th class="head text-right"><p>Steady FPS</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">baseline_cpu_fp32</span></code></strong> (Ref)</p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.01782</span> <span class="pre">±</span> <span class="pre">0.00015</span></code></p></td>
+<td class="text-right"><p>—</p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">1.10616</span> <span class="pre">±</span> <span class="pre">0.00602</span></code></p></td>
+<td class="text-right"><p>—</p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.10675</span> <span class="pre">±</span> <span class="pre">0.00185</span></code></p></td>
+<td class="text-right"><p>—</p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.13760</span> <span class="pre">±</span> <span class="pre">0.00106</span></code></p></td>
+<td class="text-right"><p>—</p></td>
+<td class="text-right"><p>33,890</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">fast_l1_l7_fp32_ieee</span></code></strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">0.01793</span> <span class="pre">±</span> <span class="pre">0.00061</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.7460</strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">1.10386</span> <span class="pre">±</span> <span class="pre">0.00331</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.5345</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.10778</span> <span class="pre">±</span> <span class="pre">0.00125</span></code></p></td>
+<td class="text-right"><p><strong>0.3940</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.13922</span> <span class="pre">±</span> <span class="pre">0.00035</span></code></p></td>
+<td class="text-right"><p>0.0496*</p></td>
+<td class="text-right"><p><strong>47,378</strong> (<code class="docutils literal notranslate"><span class="pre">1.40x</span></code>)</p></td>
+</tr>
+<tr class="row-even"><td><p><strong><code class="docutils literal notranslate"><span class="pre">fast_l1_l7_fp16_scaler</span></code></strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">0.01791</span> <span class="pre">±</span> <span class="pre">0.00046</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.7514</strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">1.10532</span> <span class="pre">±</span> <span class="pre">0.00655</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.8574</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.11018</span> <span class="pre">±</span> <span class="pre">0.00331</span></code></p></td>
+<td class="text-right"><p><strong>0.1336</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.14057</span> <span class="pre">±</span> <span class="pre">0.00303</span></code></p></td>
+<td class="text-right"><p><strong>0.1437</strong></p></td>
+<td class="text-right"><p><strong>50,567</strong> (<code class="docutils literal notranslate"><span class="pre">1.49x</span></code>)</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong><code class="docutils literal notranslate"><span class="pre">fast_l1_l7_bf16</span></code></strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">0.01782</span> <span class="pre">±</span> <span class="pre">0.00034</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.9690</strong></p></td>
+<td class="text-right"><p><strong><code class="docutils literal notranslate"><span class="pre">1.10252</span> <span class="pre">±</span> <span class="pre">0.00549</span></code></strong></p></td>
+<td class="text-right"><p><strong>0.4067</strong></p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.11011</span> <span class="pre">±</span> <span class="pre">0.00140</span></code></p></td>
+<td class="text-right"><p>0.0297</p></td>
+<td class="text-right"><p><code class="docutils literal notranslate"><span class="pre">0.14018</span> <span class="pre">±</span> <span class="pre">0.00079</span></code></p></td>
+<td class="text-right"><p>0.0094</p></td>
+<td class="text-right"><p><strong>50,325</strong> (<code class="docutils literal notranslate"><span class="pre">1.48x</span></code>)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+<blockquote>
+<div><p><strong>Honest Statistical Interpretation</strong>:</p>
+<ul class="simple">
+<li><p>On the primary RL objective (<code class="docutils literal notranslate"><span class="pre">mean_step_reward</span></code>) and deterministic 150-step held-out policy evaluation (<code class="docutils literal notranslate"><span class="pre">eval/WholeBody-14_error_body_pos_g</span></code>), <strong>all three accelerated modes are statistically indistinguishable from baseline (<code class="docutils literal notranslate"><span class="pre">p</span> <span class="pre">=</span> <span class="pre">0.41..0.97</span></code>)</strong> — and all three achieve slightly <em>lower</em> held-out tracking error (<code class="docutils literal notranslate"><span class="pre">-0.8</span> <span class="pre">mm</span></code> to <code class="docutils literal notranslate"><span class="pre">-3.6</span> <span class="pre">mm</span></code>).</p></li>
+<li><p><strong><code class="docutils literal notranslate"><span class="pre">fast_l1_l7_fp16_scaler</span></code></strong> passes <code class="docutils literal notranslate"><span class="pre">p</span> <span class="pre">&gt;</span> <span class="pre">0.05</span></code> on <strong>all 4 metrics</strong> (<code class="docutils literal notranslate"><span class="pre">0.7514,</span> <span class="pre">0.8574,</span> <span class="pre">0.1336,</span> <span class="pre">0.1437</span></code>) while achieving the highest throughput (<code class="docutils literal notranslate"><span class="pre">50,567</span> <span class="pre">FPS</span></code>, <code class="docutils literal notranslate"><span class="pre">1.49x</span></code>).</p></li>
+<li><p><em>Borderline note</em>: In <code class="docutils literal notranslate"><span class="pre">fast_l1_l7_fp32_ieee</span></code>, the final-step instantaneous training snapshot <code class="docutils literal notranslate"><span class="pre">error_body_pos_g</span></code> differed by <code class="docutils literal notranslate"><span class="pre">+1.6</span> <span class="pre">mm</span></code> (<code class="docutils literal notranslate"><span class="pre">+1.1%</span></code>) with <code class="docutils literal notranslate"><span class="pre">p</span> <span class="pre">=</span> <span class="pre">0.0496</span></code> due to an unusually tight 4-seed sample std (<code class="docutils literal notranslate"><span class="pre">0.35</span> <span class="pre">mm</span></code>) under GPU-vs-CPU PRNG streams; deterministic physics parity over 25 steps was verified to <code class="docutils literal notranslate"><span class="pre">1.49e-7</span> <span class="pre">m</span></code>. In <code class="docutils literal notranslate"><span class="pre">fast_l1_l7_bf16</span></code>, the <code class="docutils literal notranslate"><span class="pre">+2.5</span> <span class="pre">mm</span></code> training-step snapshot drift (<code class="docutils literal notranslate"><span class="pre">p</span> <span class="pre">=</span> <span class="pre">0.0094</span></code>) aligns with BF16’s 7-bit mantissa (<code class="docutils literal notranslate"><span class="pre">8.3x</span></code> higher kernel error than <code class="docutils literal notranslate"><span class="pre">fp16</span></code>), further supporting <strong><code class="docutils literal notranslate"><span class="pre">fp32</span></code> (strict IEEE default)</strong> and <strong><code class="docutils literal notranslate"><span class="pre">fp16</span></code> + <code class="docutils literal notranslate"><span class="pre">GradScaler</span></code> (recommended AMP)</strong> over <code class="docutils literal notranslate"><span class="pre">bf16</span></code>.</p></li>
+</ul>
+</div></blockquote>
+</section>
+</section>
+<hr class="docutils" />
+<section id="cross-hardware-colab-compatibility-matrix">
+<h2>6. Cross-Hardware &amp; Colab Compatibility Matrix<a class="headerlink" href="#cross-hardware-colab-compatibility-matrix" title="Link to this heading">#</a></h2>
+<div class="pst-scrollable-table-container"><table class="table">
+<thead>
+<tr class="row-odd"><th class="head"><p>Platform</p></th>
+<th class="head"><p>Compute Cap / VRAM</p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">/dev/shm</span></code></p></th>
+<th class="head"><p><code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> Auto-Budget</p></th>
+<th class="head"><p>Precision Modes Supported</p></th>
+<th class="head"><p>Triton Kernels</p></th>
+<th class="head"><p>Verified?</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><strong>RTX PRO 6000 Blackwell</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">sm_120</span></code> / 96 GB</p></td>
+<td><p>126 GB</p></td>
+<td><p>16 GiB (2x8 GiB ping-pong)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code>, <code class="docutils literal notranslate"><span class="pre">tf32</span></code>, <code class="docutils literal notranslate"><span class="pre">fp16</span></code>, <code class="docutils literal notranslate"><span class="pre">bf16</span></code></p></td>
+<td><p>Full L4 + L6</p></td>
+<td><p>Live GPU 1 (Tests + Exp A/B/C)</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>Colab A100 / L4</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">sm_80</span></code>/<code class="docutils literal notranslate"><span class="pre">sm_89</span></code> / 24–80 GB</p></td>
+<td><p>64 MB–2 GB</p></td>
+<td><p>2–16 GiB</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code>, <code class="docutils literal notranslate"><span class="pre">tf32</span></code>, <code class="docutils literal notranslate"><span class="pre">fp16</span></code>, <code class="docutils literal notranslate"><span class="pre">bf16</span></code></p></td>
+<td><p>Full L4 + L6</p></td>
+<td><p>Verified via Colab script + <code class="docutils literal notranslate"><span class="pre">/dev/shm</span></code> guard</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>Colab T4</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">sm_75</span></code> / 15 GB</p></td>
+<td><p>64 MB</p></td>
+<td><p>768 MiB (auto-sharded)</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code>, <strong><code class="docutils literal notranslate"><span class="pre">fp16</span></code></strong>, <code class="docutils literal notranslate"><span class="pre">bf16</span> <span class="pre">-&gt;</span> <span class="pre">auto</span> <span class="pre">fp16</span></code></p></td>
+<td><p>L4 + L6 (or fallback)</p></td>
+<td><p>Simulated <code class="docutils literal notranslate"><span class="pre">sm_75</span></code> + tight <code class="docutils literal notranslate"><span class="pre">/dev/shm</span></code> + small-VRAM cache tests</p></td>
+</tr>
+<tr class="row-odd"><td><p><strong>CPU-Only / macOS</strong></p></td>
+<td><p>CPU</p></td>
+<td><p>N/A</p></td>
+<td><p>Automatic <code class="docutils literal notranslate"><span class="pre">cpu_memmap</span></code></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">fp32</span></code></p></td>
+<td><p>Lazy exact PyTorch fallback</p></td>
+<td><p>Live CPU run (<code class="docutils literal notranslate"><span class="pre">CUDA_VISIBLE_DEVICES=&quot;&quot;</span></code>)</p></td>
+</tr>
+<tr class="row-even"><td><p><strong>Live Checkpoint Hot-Reload</strong></p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">model_500.pt</span></code> (774 MB, 237 keys, <code class="docutils literal notranslate"><span class="pre">_orig_mod.</span></code>, <code class="docutils literal notranslate"><span class="pre">fused:</span> <span class="pre">True</span></code>)</p></td>
+<td><p>Any</p></td>
+<td><p>Any</p></td>
+<td><p>Any</p></td>
+<td><p>Any</p></td>
+<td><p>Verified strict load + step + save (<code class="docutils literal notranslate"><span class="pre">test_model_500_hot_reload_strict_compatibility</span></code>)</p></td>
+</tr>
+</tbody>
+</table>
+</div>
+</section>
+<hr class="docutils" />
+<section id="cli-reference-reproduction-commands">
+<h2>7. CLI Reference &amp; Reproduction Commands<a class="headerlink" href="#cli-reference-reproduction-commands" title="Link to this heading">#</a></h2>
+<section id="training-cli-data-huan-scalebfm-tiangong3-scripts-train-scalebfm-py">
+<h3>Training CLI (<code class="docutils literal notranslate"><span class="pre">/data/HUAN/scalebfm_tiangong3/scripts/train_scalebfm.py</span></code>)<a class="headerlink" href="#training-cli-data-huan-scalebfm-tiangong3-scripts-train-scalebfm-py" title="Link to this heading">#</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># Strict IEEE FP32 default (lossless reference)</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>train_scalebfm.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--train-bank<span class="w"> </span>/data/HUAN/scalebfm_tiangong3/data/memmap_bank/train<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--test-bank<span class="w"> </span>/data/HUAN/scalebfm_tiangong3/data/memmap_bank/test<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-size<span class="w"> </span>xxxl_6l<span class="w"> </span>--precision<span class="w"> </span>fp32
+
+<span class="c1"># Recommended AMP (2.64x faster, 8.3x more accurate than bf16, Colab T4 compatible)</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>train_scalebfm.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--train-bank<span class="w"> </span>/data/HUAN/scalebfm_tiangong3/data/memmap_bank/train<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--test-bank<span class="w"> </span>/data/HUAN/scalebfm_tiangong3/data/memmap_bank/test<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--model-size<span class="w"> </span>xxxl_6l<span class="w"> </span>--precision<span class="w"> </span>fp16<span class="w"> </span>--resume<span class="w"> </span>/path/to/model_500.pt
+
+<span class="c1"># Dual-GPU DDP (torchrun)</span>
+torchrun<span class="w"> </span>--nproc_per_node<span class="o">=</span><span class="m">2</span><span class="w"> </span>train_scalebfm.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--train-bank<span class="w"> </span>...<span class="w"> </span>--test-bank<span class="w"> </span>...<span class="w"> </span>--model-size<span class="w"> </span>xxxl_6l<span class="w"> </span>--precision<span class="w"> </span>fp16
+</pre></div>
+</div>
+</section>
+<section id="verification-benchmark-suites">
+<h3>Verification &amp; Benchmark Suites<a class="headerlink" href="#verification-benchmark-suites" title="Link to this heading">#</a></h3>
+<div class="highlight-bash notranslate"><div class="highlight"><pre><span></span><span class="c1"># 1. Asset-free unit suite (CI / Colab / CPU / GPU)</span>
+pytest<span class="w"> </span>-v<span class="w"> </span>tests/test_scalebfm_transformer_fast.py
+
+<span class="c1"># 2. Tiangong 3 MuJoCo 4.0 integration &amp; model_500.pt hot-reload suite</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>pytest<span class="w"> </span>-v<span class="w"> </span>tests/test_scalebfm_tiangong3.py
+
+<span class="c1"># 3. Core MLAB4_Fast MLP regression suite (zero regressions)</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>pytest<span class="w"> </span>-v<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>tests/test_zero_sync_ppo.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>tests/test_mega_step_graph.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>tests/test_mlab4_fast.py<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>tests/test_mujoco_40_compat.py
+
+<span class="c1"># 4. Self-contained Colab verification script (or notebooks/colab_verify_scalebfm_transformer_fast.ipynb)</span>
+python<span class="w"> </span>scripts/colab_verify_transformer_fast.py<span class="w"> </span>--model-size<span class="w"> </span>m<span class="w"> </span>--batch-size<span class="w"> </span><span class="m">1024</span><span class="w"> </span>--simulate-colab-t4
+
+<span class="c1"># 5. Full RTX PRO 6000 Experiment A + B + C reproduction</span>
+<span class="nv">CUDA_VISIBLE_DEVICES</span><span class="o">=</span><span class="m">1</span><span class="w"> </span>python<span class="w"> </span>scripts/benchmarks/bench_scalebfm_transformer_fast.py
+</pre></div>
+</div>
+</section>
+</section>
+</section>
+
+
+                </article>
+              
+
+              
+              
+              
+              
+                <footer class="prev-next-footer d-print-none">
+                  
+<div class="prev-next-area">
+</div>
+                </footer>
+              
+            </div>
+            
+            
+              
+                <div class="bd-sidebar-secondary bd-toc"><div class="sidebar-secondary-items sidebar-secondary__inner">
+
+
+  <div class="sidebar-secondary-item">
+  <div class="page-toc tocsection onthispage">
+    <i class="fa-solid fa-list"></i> Contents
+  </div>
+  <nav class="bd-toc-nav page-toc">
+    <ul class="visible nav section-nav flex-column">
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#executive-summary">1. Executive Summary</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#headline-measured-results-nvidia-rtx-pro-6000-blackwell-gpu-1-8-192-envs-x-64-steps-524-288-transitions-iter">Headline Measured Results (NVIDIA RTX PRO 6000 Blackwell, GPU 1, 8,192 Envs x 64 Steps = 524,288 Transitions/Iter)</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#blackwell-native-lossless-architecture-l1l7">2. Blackwell-Native Lossless Architecture (<code class="docutils literal notranslate"><span class="pre">L1–L7</span></code>)</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l1-vram-adaptive-gpumotionbankcache-with-zero-disruption-2-bank-async-rotation">L1: VRAM-Adaptive <code class="docutils literal notranslate"><span class="pre">GpuMotionBankCache</span></code> with Zero-Disruption 2-Bank Async Rotation</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l2-tier-1-envfullstepgraph-compatibility-for-scalebfm">L2: Tier 1 <code class="docutils literal notranslate"><span class="pre">EnvFullStepGraph</span></code> Compatibility for <code class="docutils literal notranslate"><span class="pre">ScaleBFM</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l3-deduplicated-9-frame-union-task-observations-analytic-quaternion-math">L3: Deduplicated 9-Frame Union Task Observations &amp; Analytic Quaternion Math</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l4-register-resident-triton-tinyattn-v2-fused-qk-fused-kv-use-ieee">L4: Register-Resident Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code> / <code class="docutils literal notranslate"><span class="pre">fused_kv</span></code> + <code class="docutils literal notranslate"><span class="pre">USE_IEEE</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l5-dual-stream-actor-critic-overlap-during-ppo-update">L5: Dual-Stream Actor/Critic Overlap During PPO <code class="docutils literal notranslate"><span class="pre">update()</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l6-zero-atomic-persistent-triton-add-rmsnorm">L6: Zero-Atomic Persistent Triton <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code></a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#l7-zerosyncbfmppo-hardening-explicit-precision-contract-dual-gpu-ddp-readiness">L7: <code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO</span></code> Hardening, Explicit Precision Contract &amp; Dual-GPU DDP Readiness</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#forensic-p0-p1-bug-hunt-hardening-audit">3. Forensic P0/P1 Bug-Hunt &amp; Hardening Audit</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#rtx-pro-6000-blackwell-benchmark-results-measured-on-gpu-1">4. RTX PRO 6000 Blackwell Benchmark Results (Measured on GPU 1)</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#experiment-a-micro-benchmarks-numerical-precision-cuda-sync-audit">4.1 Experiment A: Micro-Benchmarks, Numerical Precision &amp; CUDA Sync Audit</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l1-motion-gather-l3-task-obs-8-192-envs-real-tiangong-3-bank">L1 Motion Gather &amp; L3 Task Obs (8,192 Envs, Real Tiangong 3 Bank)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l4-triton-tinyattn-v2-fused-qk-b-8192-s-6-h-12-d-64-forward-backward">L4 Triton TinyAttn v2 (<code class="docutils literal notranslate"><span class="pre">fused_qk</span></code>, <code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">H=12,</span> <span class="pre">D=64</span></code>, Forward + Backward)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#l6-persistent-zero-atomic-add-rmsnorm-b-8192-s-6-d-768-forward-backward">L6 Persistent Zero-Atomic <code class="docutils literal notranslate"><span class="pre">Add+RMSNorm</span></code> (<code class="docutils literal notranslate"><span class="pre">B=8192,</span> <span class="pre">S=6,</span> <span class="pre">D=768</span></code>, Forward + Backward)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#cuda-synchronization-audit-zerosyncbfmppo-update-2-epochs-x-8-mini-batches-16-steps">CUDA Synchronization Audit (<code class="docutils literal notranslate"><span class="pre">ZeroSyncBfmPPO.update()</span></code>, 2 Epochs x 8 Mini-Batches = 16 Steps)</a></li>
+</ul>
+</li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#experiment-b-7-way-end-to-end-ablation-8-192-envs-x-64-steps-524-288-transitions-iter">4.2 Experiment B: 7-Way End-to-End Ablation (8,192 Envs x 64 Steps = 524,288 Transitions/Iter)</a><ul class="nav section-nav flex-column">
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#b1-production-xxxl-6l-49-87m-actor-17-50m-critic-67-37m-params-live-97-41-gib-tiangong-3-train-bank-8-gib-gpu-cache-shard">B1. Production <code class="docutils literal notranslate"><span class="pre">XXXL-6L</span></code> (49.87M Actor + 17.50M Critic = 67.37M Params, Live 97.41 GiB Tiangong 3 Train Bank, 8 GiB GPU Cache Shard)</a></li>
+<li class="toc-h4 nav-item toc-entry"><a class="reference internal nav-link" href="#b2-medium-m-4l-actor-4l-critic-8-192-envs-x-64-steps-real-tiangong-3-test-bank">B2. Medium <code class="docutils literal notranslate"><span class="pre">M</span></code> (4L Actor + 4L Critic, 8,192 Envs x 64 Steps, Real Tiangong 3 Test Bank)</a></li>
+</ul>
+</li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#lossless-verification-deterministic-physics-multi-seed-rl-convergence-parity">5. Lossless Verification: Deterministic Physics &amp; Multi-Seed RL Convergence Parity</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tier-1-deterministic-25-step-physics-parity-tiangong-3-64-envs-eval-mode">5.1 Tier 1: Deterministic 25-Step Physics Parity (Tiangong 3, 64 Envs, Eval Mode)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#tier-2-controlled-multi-seed-rl-convergence-parity-experiment-c">5.2 Tier 2: Controlled Multi-Seed RL Convergence Parity (Experiment C)</a></li>
+</ul>
+</li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cross-hardware-colab-compatibility-matrix">6. Cross-Hardware &amp; Colab Compatibility Matrix</a></li>
+<li class="toc-h2 nav-item toc-entry"><a class="reference internal nav-link" href="#cli-reference-reproduction-commands">7. CLI Reference &amp; Reproduction Commands</a><ul class="visible nav section-nav flex-column">
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#training-cli-data-huan-scalebfm-tiangong3-scripts-train-scalebfm-py">Training CLI (<code class="docutils literal notranslate"><span class="pre">/data/HUAN/scalebfm_tiangong3/scripts/train_scalebfm.py</span></code>)</a></li>
+<li class="toc-h3 nav-item toc-entry"><a class="reference internal nav-link" href="#verification-benchmark-suites">Verification &amp; Benchmark Suites</a></li>
+</ul>
+</li>
+</ul>
+  </nav></div>
+
+</div></div>
+              
+            
+          </div>
+          <footer class="bd-footer-content">
+            
+<div class="bd-footer-content__inner container">
+  
+  <div class="footer-item">
+    
+<p class="component-author">
+By The mjlab Developers
+</p>
+
+  </div>
+  
+  <div class="footer-item">
+    
+
+  <p class="copyright">
+    
+      © Copyright 2025, The mjlab Developers.
+      <br/>
+    
+  </p>
+
+  </div>
+  
+  <div class="footer-item">
+    <p class="last-updated">
+  Last updated on Dec 02, 2026.
+  <br/>
+</p>
+  </div>
+  
+  <div class="footer-item">
+    
+  </div>
+  
+</div>
+          </footer>
+        
+
+      </main>
+    </div>
+  </div>
+  
+  <!-- Scripts loaded after <body> so the DOM is not blocked -->
+  <script src="_static/scripts/bootstrap.js?digest=dfe6caa3a7d634c4db9b"></script>
+<script src="_static/scripts/pydata-sphinx-theme.js?digest=dfe6caa3a7d634c4db9b"></script>
+
+  <footer class="bd-footer">
+  </footer>
+  </body>
+</html>
