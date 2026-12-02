@@ -18,7 +18,10 @@ Tier 2 (``RolloutStepMegaGraph``):
 from __future__ import annotations
 
 import gc
-from typing import Any, Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from typing import Any
 
 import torch
 import warp as wp
@@ -27,6 +30,31 @@ from mjlab.actuator import IdealPdActuator
 from mjlab.envs.reset_pool import AsyncResetPool
 from mjlab.sensor.contact_sensor import ContactSensor
 from mjlab.sensor.sensor import Sensor
+
+
+def _snapshot_obs_refs(obs_buf: dict[str, Any]) -> dict[str, Any]:
+  """Shallow-copy obs dict structure while preserving exact captured tensor references."""
+  out: dict[str, Any] = {}
+  for k, v in obs_buf.items():
+    if isinstance(v, dict):
+      out[k] = dict(v)
+    else:
+      out[k] = v
+  return out
+
+
+@dataclass
+class _CachedStepGraphEntry:
+  """Dedicated-pool CUDA Graph + exact captured env output buffer bindings."""
+
+  graph: torch.cuda.CUDAGraph
+  pool: Any
+  obs_buf: dict[str, Any]
+  reward_buf: torch.Tensor
+  reset_terminated: torch.Tensor
+  reset_time_outs: torch.Tensor
+  reset_buf: torch.Tensor
+  input_ptrs: tuple[int, ...]
 
 
 class EnvFullStepGraph:
@@ -38,10 +66,17 @@ class EnvFullStepGraph:
     *,
     reset_pools: Sequence[tuple[AsyncResetPool, Callable[[], Any] | None]] = (),
     default_horizon: int = 24,
+    max_cached_graphs: int = 4,
   ) -> None:
     self.env = env
     self.graph: torch.cuda.CUDAGraph | None = None
     self.signature: tuple[Any, ...] | None = None
+    self._max_cached_graphs: int = max(1, int(max_cached_graphs))
+    self._graph_cache: OrderedDict[tuple[Any, ...], _CachedStepGraphEntry] = (
+      OrderedDict()
+    )
+    self._active_entry: _CachedStepGraphEntry | None = None
+    self.graph_cache_hits: int = 0
     self.warm_steps: int = 0
     self.captures: int = 0
     self.replays: int = 0
@@ -508,6 +543,9 @@ class EnvFullStepGraph:
         getattr(getattr(term.cfg, "ranges", None), "lin_vel_x", None),
         getattr(getattr(term.cfg, "ranges", None), "lin_vel_y", None),
         getattr(getattr(term.cfg, "ranges", None), "ang_vel_z", None),
+        term.graph_signature()
+        if callable(getattr(term, "graph_signature", None))
+        else None,
       )
       for name, term in env.command_manager._terms.items()
     )
@@ -523,16 +561,131 @@ class EnvFullStepGraph:
       cmd_ranges,
     )
 
+  def _snapshot_runtime_ptrs(self) -> tuple[int, ...]:
+    """Snapshot data_ptr() of every static input/output tensor read or written by _body()."""
+    env = self.env
+    ptrs: list[int] = [self._graph_action_in.data_ptr()]
+
+    if hasattr(env, "episode_length_buf") and torch.is_tensor(env.episode_length_buf):
+      ptrs.append(env.episode_length_buf.data_ptr())
+
+    om = getattr(env, "observation_manager", None)
+    if om is not None:
+      static_obs = getattr(om, "_static_obs_buffer", None)
+      if isinstance(static_obs, dict):
+        for k in sorted(static_obs.keys()):
+          v = static_obs[k]
+          if isinstance(v, dict):
+            for sk in sorted(v.keys()):
+              sv = v[sk]
+              if torch.is_tensor(sv):
+                ptrs.append(sv.data_ptr())
+          elif torch.is_tensor(v):
+            ptrs.append(v.data_ptr())
+      for hist_map in getattr(om, "_group_obs_term_history_buffer", {}).values():
+        for k in sorted(hist_map.keys()):
+          buf = getattr(hist_map[k], "_buffer", None)
+          if torch.is_tensor(buf):
+            ptrs.append(buf.data_ptr())
+      for delay_map in getattr(om, "_group_obs_term_delay_buffer", {}).values():
+        for k in sorted(delay_map.keys()):
+          inner = getattr(delay_map[k], "_buffer", None)
+          inner_t = getattr(inner, "_buffer", inner)
+          if torch.is_tensor(inner_t):
+            ptrs.append(inner_t.data_ptr())
+
+    am = getattr(env, "action_manager", None)
+    if am is not None:
+      for attr in ("_action", "_prev_action", "_prev_prev_action"):
+        t = getattr(am, attr, None)
+        if torch.is_tensor(t):
+          ptrs.append(t.data_ptr())
+
+    rm = getattr(env, "reward_manager", None)
+    if rm is not None:
+      rb = getattr(rm, "_reward_buf", None)
+      if torch.is_tensor(rb):
+        ptrs.append(rb.data_ptr())
+
+    tm = getattr(env, "termination_manager", None)
+    if tm is not None:
+      for attr in ("_dones_buf", "terminated", "time_outs"):
+        t = getattr(tm, attr, None)
+        if torch.is_tensor(t):
+          ptrs.append(t.data_ptr())
+
+    em = getattr(env, "event_manager", None)
+    if em is not None:
+      for t in getattr(em, "_interval_term_time_left", ()):
+        if torch.is_tensor(t):
+          ptrs.append(t.data_ptr())
+
+    cm = getattr(env, "command_manager", None)
+    if cm is not None:
+      for name in sorted(cm._terms.keys()):
+        term = cm._terms[name]
+        for attr in (
+          "motion_ids",
+          "time_steps",
+          "_mode_ids",
+          "_mode",
+          "_rand_timestep",
+          "_cur_joint_pos",
+          "_cur_joint_vel",
+          "_cur_body_pos_w",
+          "_cur_body_quat_w",
+          "_cur_body_lin_vel_w",
+          "_cur_body_ang_vel_w",
+        ):
+          t = getattr(term, attr, None)
+          if torch.is_tensor(t):
+            ptrs.append(t.data_ptr())
+
+    return tuple(ptrs)
+
+  def _restore_entry_outputs(self, entry: _CachedStepGraphEntry) -> None:
+    """Rebind env output attributes to the exact captured tensors written by entry.graph."""
+    env = self.env
+    restored_obs = _snapshot_obs_refs(entry.obs_buf)
+    env.obs_buf = restored_obs
+    if hasattr(env, "observation_manager"):
+      env.observation_manager._obs_buffer = restored_obs
+    env.reward_buf = entry.reward_buf
+    env.reset_terminated = entry.reset_terminated
+    env.reset_time_outs = entry.reset_time_outs
+    env.reset_buf = entry.reset_buf
+
   def step(self, action: torch.Tensor):
     """Execute one full environment step via captured CUDA Graph (or 2-step warmup)."""
     env = self.env
     sig = self._build_signature()
     if self.signature != sig:
-      if self.graph is not None:
-        self.stream.synchronize()
+      cached = self._graph_cache.get(sig)
+      if cached is not None and cached.input_ptrs == self._snapshot_runtime_ptrs():
+        self._graph_cache.move_to_end(sig)
+        self._active_entry = cached
+        self.graph = cached.graph
+        self.warm_steps = 2
+        self.signature = sig
+        self.graph_cache_hits += 1
+      else:
+        if cached is not None:
+          self.stream.synchronize()
+          self._graph_cache.pop(sig, None)
+        self._active_entry = None
+        self.graph = None
+        self.warm_steps = 0
+        self.signature = sig
+    elif (
+      self._active_entry is not None
+      and self._active_entry.input_ptrs != self._snapshot_runtime_ptrs()
+    ):
+      # Guard against any in-place reallocation of static input/output buffers.
+      self.stream.synchronize()
+      self._graph_cache.pop(sig, None)
+      self._active_entry = None
       self.graph = None
       self.warm_steps = 0
-      self.signature = sig
 
     current = torch.cuda.current_stream(env.device)
     self.stream.wait_stream(current)
@@ -570,9 +723,12 @@ class EnvFullStepGraph:
             env.sim.use_cuda_graph = False
             env.sim._inline_warp_kernels = True
             gc.disable()
+            # Dedicated graph pool per cached signature prevents cross-graph aliasing!
+            entry_pool = torch.cuda.graph_pool_handle()
             self.graph = torch.cuda.CUDAGraph()
             with torch.cuda.graph(
               self.graph,
+              pool=entry_pool,
               stream=self.stream,
               capture_error_mode="thread_local",
             ):
@@ -582,8 +738,26 @@ class EnvFullStepGraph:
                 capture_mode=wp.CaptureMode.THREAD_LOCAL,
               ):
                 self._body()
+            entry = _CachedStepGraphEntry(
+              graph=self.graph,
+              pool=entry_pool,
+              obs_buf=_snapshot_obs_refs(env.obs_buf),
+              reward_buf=env.reward_buf,
+              reset_terminated=env.reset_terminated,
+              reset_time_outs=env.reset_time_outs,
+              reset_buf=env.reset_buf,
+              input_ptrs=self._snapshot_runtime_ptrs(),
+            )
+            self._active_entry = entry
+            self._graph_cache[sig] = entry
+            self._graph_cache.move_to_end(sig)
+            while len(self._graph_cache) > self._max_cached_graphs:
+              self.stream.synchronize()
+              self._graph_cache.popitem(last=False)
             self.captures += 1
           self.graph.replay()
+          if self._active_entry is not None:
+            self._restore_entry_outputs(self._active_entry)
           self.replays += 1
       finally:
         env.sim.use_cuda_graph = use_cuda_graph
@@ -633,6 +807,14 @@ class EnvFullStepGraph:
     )
 
   def close(self) -> None:
+    if self._graph_cache:
+      try:
+        self.stream.synchronize()
+      except Exception:
+        pass
+      self._graph_cache.clear()
+    self._active_entry = None
+    self.graph = None
     for pool, _ in self._reset_pools:
       pool.close()
     self._reset_pools.clear()

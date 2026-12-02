@@ -1,0 +1,202 @@
+"""Tiangong 3 (29-DOF, head-fixed) robot asset and actuator config for ScaleBFM on MLAB4_Fast."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import cast
+
+import mujoco
+
+from mjlab.actuator import BuiltinPositionActuatorCfg
+from mjlab.entity import EntityArticulationInfoCfg, EntityCfg
+from mjlab.utils.spec_config import CollisionCfg
+from mjlab.utils.tiangong_capsule_collision import Tiangong3CapsuleCollisionCfg
+
+DEFAULT_TIANGONG3_XML = Path(
+  os.environ.get(
+    "TIANGONG3_BFM_XML",
+    "/data/HUAN/scalebfm_tiangong3/assets/tiangong3_29dof/model29/sdk_a_scene.xml",
+  )
+)
+TIANGONG3_29DOF_XML: Path = DEFAULT_TIANGONG3_XML
+
+# Exact 29-DOF joint order matching Retarget_X (configs/robots/tiangong3.yaml) & sdk_a_scene.xml
+TIANGONG3_29DOF_JOINT_NAMES: tuple[str, ...] = (
+  "hip_pitch_l_joint",
+  "hip_roll_l_joint",
+  "hip_yaw_l_joint",
+  "knee_pitch_l_joint",
+  "ankle_pitch_l_joint",
+  "ankle_roll_l_joint",
+  "hip_pitch_r_joint",
+  "hip_roll_r_joint",
+  "hip_yaw_r_joint",
+  "knee_pitch_r_joint",
+  "ankle_pitch_r_joint",
+  "ankle_roll_r_joint",
+  "waist_yaw_joint",
+  "waist_roll_joint",
+  "waist_pitch_joint",
+  "shoulder_pitch_l_joint",
+  "shoulder_roll_l_joint",
+  "shoulder_yaw_l_joint",
+  "elbow_pitch_l_joint",
+  "elbow_yaw_l_joint",
+  "wrist_pitch_l_joint",
+  "wrist_roll_l_joint",
+  "shoulder_pitch_r_joint",
+  "shoulder_roll_r_joint",
+  "shoulder_yaw_r_joint",
+  "elbow_pitch_r_joint",
+  "elbow_yaw_r_joint",
+  "wrist_pitch_r_joint",
+  "wrist_roll_r_joint",
+)
+
+# 14 ScaleBFM tracking keypoints mapped 1:1 from Unitree G1 to Tiangong 3
+TIANGONG3_29DOF_BODY_NAMES: tuple[str, ...] = (
+  "pelvis",
+  "hip_roll_l_link",
+  "knee_pitch_l_link",
+  "ankle_roll_l_link",
+  "hip_roll_r_link",
+  "knee_pitch_r_link",
+  "ankle_roll_r_link",
+  "waist_pitch_link",
+  "shoulder_roll_l_link",
+  "elbow_pitch_l_link",
+  "wrist_roll_l_link",
+  "shoulder_roll_r_link",
+  "elbow_pitch_r_link",
+  "wrist_roll_r_link",
+)
+
+# 8 ScaleBFM sparse-to-dense control modes
+TIANGONG3_29DOF_MODE_CANDIDATES: dict[str, tuple[str, ...]] = {
+  "Pelvis-1": ("pelvis",),
+  "UMI-2": ("wrist_roll_l_link", "wrist_roll_r_link"),
+  "VR-3": ("pelvis", "wrist_roll_l_link", "wrist_roll_r_link"),
+  "UMI-4": (
+    "wrist_roll_l_link",
+    "wrist_roll_r_link",
+    "ankle_roll_l_link",
+    "ankle_roll_r_link",
+  ),
+  "VR-5": (
+    "pelvis",
+    "wrist_roll_l_link",
+    "wrist_roll_r_link",
+    "ankle_roll_l_link",
+    "ankle_roll_r_link",
+  ),
+  "UpperBody-6": (
+    "shoulder_roll_l_link",
+    "elbow_pitch_l_link",
+    "wrist_roll_l_link",
+    "shoulder_roll_r_link",
+    "elbow_pitch_r_link",
+    "wrist_roll_r_link",
+  ),
+  "UpperBody-Mobile-7": (
+    "pelvis",
+    "shoulder_roll_l_link",
+    "elbow_pitch_l_link",
+    "wrist_roll_l_link",
+    "shoulder_roll_r_link",
+    "elbow_pitch_r_link",
+    "wrist_roll_r_link",
+  ),
+  "WholeBody-14": TIANGONG3_29DOF_BODY_NAMES,
+}
+
+# PD gains aligned with Retarget_X/configs/robots/tiangong3.yaml & URDF spec CSV
+_ACTUATOR_SPECS = (
+  # (pattern_list, effort_Nm, kp, kd, armature, action_scale)
+  (["hip_pitch_.*_joint", "hip_roll_.*_joint"], 235.0, 300.0, 15.0, 0.030, 0.20),
+  (["hip_yaw_.*_joint"], 150.0, 150.0, 7.5, 0.020, 0.25),
+  (["knee_pitch_.*_joint"], 400.0, 350.0, 15.0, 0.040, 0.29),
+  (["ankle_pitch_.*_joint"], 55.0, 55.0, 3.75, 0.010, 0.25),
+  (["ankle_roll_.*_joint"], 55.0, 38.0, 2.10, 0.010, 0.36),
+  (["waist_yaw_joint"], 200.0, 400.0, 7.5, 0.030, 0.25),
+  (["waist_roll_joint", "waist_pitch_joint"], 150.0, 400.0, 15.0, 0.030, 0.25),
+  (
+    ["shoulder_pitch_.*_joint", "shoulder_roll_.*_joint"],
+    90.0,
+    150.0,
+    7.4,
+    0.015,
+    0.15,
+  ),
+  (["shoulder_yaw_.*_joint", "elbow_pitch_.*_joint"], 50.0, 130.0, 5.9, 0.010, 0.15),
+  (["elbow_yaw_.*_joint"], 40.0, 50.0, 5.0, 0.008, 0.20),
+  (["wrist_pitch_.*_joint", "wrist_roll_.*_joint"], 40.0, 20.0, 2.0, 0.005, 0.35),
+)
+
+TIANGONG3_29DOF_ACTION_SCALE: dict[str, float] = {}
+for _patterns, _eff, _kp, _kd, _arm, _scale in _ACTUATOR_SPECS:
+  for _p in _patterns:
+    TIANGONG3_29DOF_ACTION_SCALE[_p] = _scale
+
+
+def _load_tiangong3_robot_spec(xml_path: Path | None = None) -> mujoco.MjSpec:
+  """Load Tiangong 3 MjSpec stripped of scene floor/lights/raw motors for mjlab Scene attachment."""
+  path = Path(xml_path) if xml_path is not None else TIANGONG3_29DOF_XML
+  if not path.exists():
+    raise FileNotFoundError(f"Tiangong 3 MJCF not found at: {path}")
+  spec = mujoco.MjSpec.from_file(str(path))
+  # Strip world floor/visual scene geoms & pre-defined raw torque motors (mjlab adds terrain + position actuators)
+  for g in list(spec.worldbody.geoms):
+    spec.delete(g)
+  for light in list(spec.worldbody.lights):
+    spec.delete(light)
+  for a in list(spec.actuators):
+    spec.delete(a)
+  # Ensure pelvis has an IMU site for builtin sensors if needed
+  pelvis = spec.body("pelvis")
+  if pelvis is not None and not any(s.name == "imu_in_pelvis" for s in pelvis.sites):
+    pelvis.add_site(name="imu_in_pelvis", pos=[0.0, 0.0, 0.0])
+  return spec
+
+
+def get_tiangong3_bfm_robot_cfg(
+  *,
+  use_capsule_collision: bool = True,
+  xml_path: Path | None = None,
+) -> EntityCfg:
+  """Construct Tiangong 3 29-DOF EntityCfg with analytic capsule collisions enabled by default."""
+  actuators = tuple(
+    BuiltinPositionActuatorCfg(
+      target_names_expr=tuple(patterns),
+      effort_limit=effort,
+      stiffness=kp,
+      damping=kd,
+      armature=armature,
+    )
+    for patterns, effort, kp, kd, armature, _ in _ACTUATOR_SPECS
+  )
+  collisions: tuple[CollisionCfg, ...] = (
+    (cast(CollisionCfg, Tiangong3CapsuleCollisionCfg()),)
+    if use_capsule_collision
+    else ()
+  )
+  return EntityCfg(
+    spec_fn=lambda: _load_tiangong3_robot_spec(xml_path),
+    init_state=EntityCfg.InitialStateCfg(
+      pos=(0.0, 0.0, 0.99916),
+      joint_pos={
+        "hip_pitch_.*_joint": -0.15,
+        "knee_pitch_.*_joint": 0.30,
+        "ankle_pitch_.*_joint": -0.15,
+        "elbow_pitch_.*_joint": -0.35,
+        "shoulder_roll_l_joint": 0.15,
+        "shoulder_roll_r_joint": -0.15,
+      },
+      joint_vel={".*": 0.0},
+    ),
+    collisions=collisions,
+    articulation=EntityArticulationInfoCfg(
+      actuators=actuators,
+      soft_joint_pos_limit_factor=0.95,
+    ),
+  )
