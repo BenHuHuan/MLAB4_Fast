@@ -230,9 +230,10 @@ def test_scalebfm_env_graph_storage_stages_pre_step_obs(tmp_path: Path) -> None:
     next_obs, _, _, _, _ = env.step(torch.zeros((16, 29), device=env.device))
     next_policy = next_obs["policy"]
     assert isinstance(next_policy, torch.Tensor)
-    # Storage slot 0 MUST equal pre-step obs0, NOT mutated next_obs!
-    assert torch.equal(runner.alg.storage.obs["policy"][0], obs0_snapshot["policy"])
-    assert not torch.equal(runner.alg.storage.obs["policy"][0], next_policy)
+    # Storage slot 0 MUST equal pre-step obs0 (in storage dtype), NOT mutated next_obs!
+    staged0 = runner.alg.storage.obs["policy"][0]
+    assert torch.equal(staged0, obs0_snapshot["policy"].to(staged0.dtype))
+    assert not torch.equal(staged0, next_policy.to(staged0.dtype))
     runner.close()
   finally:
     env.close()

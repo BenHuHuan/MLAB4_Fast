@@ -79,7 +79,7 @@ class ScaleBfmRunner:
     enable_cpu_optimizations: bool = True,
     enable_env_graph: bool = True,
     use_fused_add_rmsnorm: bool = True,
-    fp32_residual_fallback: bool = False,
+    fp32_residual_fallback: bool = True,
   ):
     self.env = env
     self.device = env.device

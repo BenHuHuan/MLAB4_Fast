@@ -1086,13 +1086,26 @@ def test_swiglu_fp16_high_activation_no_overflow_and_bf16_residual_dtype() -> No
 
   # 2. BF16 (sm_80+): empty_embedding cast avoids FP32 residual contagion and stays finite at >70k.
   major, _ = torch.cuda.get_device_capability(dev)
+  assert ZeroSyncBfmPpoCfg().precision == "bf16"
+  assert model.fp32_residual_fallback is True
   if major >= 8 and torch.cuda.is_bf16_supported():
+    model_pure_bf16 = HumanoidTransformer(
+      prop_obs_dim=32,
+      action_dim=16,
+      output_dim=1,
+      embed_dim=128,
+      num_heads=2,
+      ff_dim=128,
+      num_layers=2,
+      fp32_residual_fallback=False,
+    ).to(dev)
+    model_pure_bf16.load_state_dict(model.state_dict(), strict=True)
     blk0_dtype_bf16: list[torch.dtype] = []
-    h3 = model.transformer_blocks[0].register_forward_hook(
+    h3 = model_pure_bf16.transformer_blocks[0].register_forward_hook(
       lambda _m, inp, _out: blk0_dtype_bf16.append(inp[0].dtype)
     )
     with _precision_context("bf16", dev):
-      out_bf16 = model(prop, act, task)
+      out_bf16 = model_pure_bf16(prop, act, task)
     h3.remove()
     assert blk0_dtype_bf16[0] == torch.bfloat16, (
       f"Expected BF16 residual, got {blk0_dtype_bf16[0]}"

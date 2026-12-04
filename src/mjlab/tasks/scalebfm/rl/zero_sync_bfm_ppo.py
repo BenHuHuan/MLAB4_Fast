@@ -1,8 +1,7 @@
 """Dual-LR Zero-Sync PPO for ScaleBFM HumanoidTransformer (A1 + A3c + A3d + C1-Strict DDP).
 
-Supports explicit precision contracts (``fp32`` strict IEEE default, ``tf32``,
-``fp16`` with zero-sync ``GradScaler`` + min-scale floor, ``bf16`` with automatic
-``sm_75 -> fp16`` fallback), ``max-autotune-no-cudagraphs`` on ``sm_80+`` (A1),
+Supports BF16-first lossless precision contracts (``bf16`` default on ``sm_80+``
+with automatic ``sm_75 -> fp16`` + min-scale ``GradScaler`` and CPU ``fp32`` fallback), ``max-autotune-no-cudagraphs`` on ``sm_80+`` (A1),
 packed BF16 ``DictRolloutStorage`` with pre-masked ``policy_task`` & scalar ``old_sigma`` (A3c),
 compiled pure-FP32 analytical PPO loss/KL (A3d), bucketed BF16 ``DistributedDataParallel``
 with global advantage normalization (C1-Strict), native fused Adam ``found_inf`` fail-closed
@@ -482,7 +481,7 @@ class ZeroSyncBfmPpoCfg:
   desired_kl: float = 0.01
   max_grad_norm: float = 1.0
   # Strict IEEE FP32 default matching MLAB4_Fast; opt into tf32 / fp16 / bf16 explicitly.
-  precision: PrecisionMode = "fp32"
+  precision: PrecisionMode = "bf16"
   # Deprecated backwards-compatibility flag (None -> follow precision).
   use_bf16: bool | None = None
   use_compile: bool = True

@@ -33,7 +33,7 @@ class ActorCriticHumanoidTransformer(nn.Module):
     state_dependent_std: bool = False,
     std_clamp_range: tuple[float, float] = (0.001, 1.0),
     use_fused_add_rmsnorm: bool = True,
-    fp32_residual_fallback: bool = False,
+    fp32_residual_fallback: bool = True,
   ):
     super().__init__()
     num_actor_prop_obs = obs_example["policy"].shape[-1]
