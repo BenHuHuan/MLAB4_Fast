@@ -648,6 +648,8 @@ class GpuMotionBankCache:
     self._pack_pool: ThreadPoolExecutor | None = None
     self.rotations_completed: int = 0
 
+    # Ensure initial torch.zeros/fill_ ops on current_stream complete before _copy_stream writes.
+    self._copy_stream.wait_stream(torch.cuda.current_stream(self.device))
     if self.is_full_bank:
       self._load_full_bank_sync()
       self._release_staging_resources()

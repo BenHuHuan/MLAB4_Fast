@@ -133,7 +133,7 @@ class HumanoidTransformerBlock(nn.Module):
     ff_dim: int,
     *,
     use_fused_add_rmsnorm: bool = True,
-    fp32_residual_fallback: bool = False,
+    fp32_residual_fallback: bool = True,
   ):
     super().__init__()
     assert embed_dim % num_heads == 0, (
@@ -403,7 +403,7 @@ class HumanoidTransformer(nn.Module):
     num_layers: int = 4,
     *,
     use_fused_add_rmsnorm: bool = True,
-    fp32_residual_fallback: bool = False,
+    fp32_residual_fallback: bool = True,
   ):
     super().__init__()
     self.prop_obs_dim = prop_obs_dim
