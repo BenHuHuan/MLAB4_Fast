@@ -1223,3 +1223,156 @@ def test_compute_returns_isolates_single_nonfinite_and_fails_closed_all_nan() ->
   st.rewards.fill_(float("nan"))
   st.compute_returns(last_v, 0.99, 0.95)
   assert (~torch.isfinite(st.advantages)).all()
+
+
+def test_zero_sync_bfm_ppo_adaptive_critic_lr_and_clamp() -> None:
+  """Adaptive KL schedule must update critic_lr alongside actor_lr and honor clamps."""
+  dev = torch.device("cpu")
+  obs = _make_dummy_obs(16, dev)
+  pol = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=64, num_heads=2, ff_dim=64, num_layers=1
+  )
+  ppo = ZeroSyncBfmPPO(
+    pol,
+    ZeroSyncBfmPpoCfg(
+      precision="fp32",
+      use_compile=False,
+      num_learning_epochs=1,
+      num_mini_batches=2,
+      actor_learning_rate=1.0e-4,
+      critic_learning_rate=2.0e-4,
+      min_critic_lr=1.0e-4,
+      max_critic_lr=2.5e-4,
+      desired_kl=0.01,
+      schedule="adaptive",
+    ),
+    dev,
+  )
+  ppo.init_storage(16, 2, obs, 29)
+  assert ppo.storage is not None
+
+  # 1. Force high KL (> 2 * desired_kl) by shifting stored old_mu far from current mu.
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(
+      obs,
+      act,
+      torch.ones(16, device=dev),
+      torch.zeros(16, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu + 5.0,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(16, 1, device=dev), 0.99, 0.95)
+  st_hi = ppo.update()
+  assert st_hi["train/kl"] > 0.02
+  assert ppo.actor_lr == pytest.approx(1.0e-4 / 1.5, rel=1e-6)
+  assert ppo.critic_lr == pytest.approx(2.0e-4 / 1.5, rel=1e-6)
+  assert ppo.critic_optimizer.param_groups[0]["lr"] == pytest.approx(
+    ppo.critic_lr, rel=1e-6
+  )
+
+  # 2. Repeated high KL must clamp critic_lr at min_critic_lr.
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(
+      obs,
+      act,
+      torch.ones(16, device=dev),
+      torch.zeros(16, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu + 5.0,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(16, 1, device=dev), 0.99, 0.95)
+  _ = ppo.update()
+  assert ppo.critic_lr == pytest.approx(1.0e-4, rel=1e-6)
+
+  # 3. Force tiny positive KL (< desired_kl / 2) to ratchet up and clamp at max_critic_lr.
+  ppo.critic_lr = 2.0e-4
+  ppo._sync_lr_tensors()
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo.act(obs)
+    ppo.storage.add_transitions(
+      obs,
+      act,
+      torch.ones(16, device=dev),
+      torch.zeros(16, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu + 1e-4,
+      sig,
+    )
+  ppo.storage.compute_returns(torch.zeros(16, 1, device=dev), 0.99, 0.95)
+  st_lo = ppo.update()
+  assert 0.0 < st_lo["train/kl"] < 0.005
+  assert ppo.critic_lr == pytest.approx(2.5e-4, rel=1e-6)
+
+
+def test_zero_sync_bfm_ppo_critic_adamw_weight_decay_and_adam_resume() -> None:
+  """critic_weight_decay>0 uses AdamW and preserves weight_decay across legacy Adam resume."""
+  dev = torch.device("cpu")
+  obs = _make_dummy_obs(16, dev)
+  pol_old = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=64, num_heads=2, ff_dim=64, num_layers=1
+  )
+  ppo_old = ZeroSyncBfmPPO(
+    pol_old,
+    ZeroSyncBfmPpoCfg(
+      precision="fp32",
+      use_compile=False,
+      num_learning_epochs=1,
+      num_mini_batches=2,
+      critic_weight_decay=0.0,
+    ),
+    dev,
+  )
+  assert type(ppo_old.critic_optimizer) is torch.optim.Adam
+  ppo_old.init_storage(16, 2, obs, 29)
+  assert ppo_old.storage is not None
+  for _ in range(2):
+    act, val, lp, mu, sig = ppo_old.act(obs)
+    ppo_old.storage.add_transitions(
+      obs,
+      act,
+      torch.ones(16, device=dev),
+      torch.zeros(16, dtype=torch.uint8, device=dev),
+      val,
+      lp,
+      mu,
+      sig,
+    )
+  ppo_old.storage.compute_returns(torch.zeros(16, 1, device=dev), 0.99, 0.95)
+  _ = ppo_old.update()
+  actor_sd, critic_sd = ppo_old.export_optimizer_state_dicts()
+  assert critic_sd["param_groups"][0]["weight_decay"] == 0.0
+
+  # Resume legacy Adam(wd=0) checkpoint into AdamW(critic_weight_decay=1e-2).
+  pol_new = ActorCriticHumanoidTransformer(
+    obs, 29, embedding_dim=64, num_heads=2, ff_dim=64, num_layers=1
+  )
+  pol_new.load_state_dict(pol_old.state_dict())
+  ppo_new = ZeroSyncBfmPPO(
+    pol_new,
+    ZeroSyncBfmPpoCfg(
+      precision="fp32",
+      use_compile=False,
+      num_learning_epochs=1,
+      num_mini_batches=2,
+      critic_learning_rate=1.0e-4,
+      critic_weight_decay=1.0e-2,
+    ),
+    dev,
+  )
+  assert type(ppo_new.critic_optimizer) is torch.optim.AdamW
+  ppo_new.load_optimizer_state_dicts(
+    actor_sd, critic_sd, actor_lr=1.0e-5, critic_lr=1.0e-4
+  )
+  cg = ppo_new.critic_optimizer.param_groups[0]
+  assert cg["weight_decay"] == pytest.approx(1.0e-2, rel=0.0, abs=1e-12)
+  if "decoupled_weight_decay" in cg:
+    assert cg["decoupled_weight_decay"] is True
+  assert ppo_new.critic_lr == pytest.approx(1.0e-4, rel=0.0, abs=1e-12)
+  assert cg["lr"] == pytest.approx(1.0e-4, rel=0.0, abs=1e-12)
