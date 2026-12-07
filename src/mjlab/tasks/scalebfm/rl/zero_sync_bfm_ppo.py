@@ -492,6 +492,9 @@ class ZeroSyncBfmPpoCfg:
   use_packed_storage: bool = True
   min_actor_lr: float = 1e-6
   max_actor_lr: float = 1e-3
+  min_critic_lr: float = 1e-5
+  max_critic_lr: float = 1e-3
+  critic_weight_decay: float = 0.0
 
 
 class ZeroSyncBfmPPO:
@@ -581,12 +584,17 @@ class ZeroSyncBfmPPO:
     self._critic_params: list[nn.Parameter] = self.policy.critic_parameters
 
     self._actor_lr_fp64: torch.Tensor | None = None
+    self._critic_lr_fp64: torch.Tensor | None = None
     self._actor_lr_gpu: torch.Tensor | None = None
     self._critic_lr_gpu: torch.Tensor | None = None
 
+    critic_wd = float(cfg.critic_weight_decay)
     if self.is_cuda:
       self._actor_lr_fp64 = torch.tensor(
         self.actor_lr, device=self.device, dtype=torch.float64
+      )
+      self._critic_lr_fp64 = torch.tensor(
+        self.critic_lr, device=self.device, dtype=torch.float64
       )
       self._actor_lr_gpu = torch.tensor(
         self.actor_lr, device=self.device, dtype=torch.float32
@@ -597,11 +605,19 @@ class ZeroSyncBfmPPO:
       self.actor_optimizer = optim.Adam(
         self._actor_params, lr=self._actor_lr_gpu, fused=True
       )
-      self.critic_optimizer = optim.Adam(
-        self._critic_params, lr=self._critic_lr_gpu, fused=True
-      )
+      if critic_wd > 0.0:
+        self.critic_optimizer: optim.Optimizer = optim.AdamW(
+          self._critic_params,
+          lr=self._critic_lr_gpu,
+          weight_decay=critic_wd,
+          fused=True,
+        )
+      else:
+        self.critic_optimizer = optim.Adam(
+          self._critic_params, lr=self._critic_lr_gpu, fused=True
+        )
       if self.precision != "fp16":
-        # Native fused Adam fail-closed GPU NaN guard (zero CPU sync!).
+        # Native fused Adam/AdamW fail-closed GPU NaN guard (zero CPU sync!).
         self.actor_optimizer.found_inf = torch.zeros(  # type: ignore[attr-defined]
           (), device=self.device, dtype=torch.float32
         )
@@ -612,9 +628,17 @@ class ZeroSyncBfmPPO:
       self.actor_optimizer = optim.Adam(
         self._actor_params, lr=self.actor_lr, fused=False
       )
-      self.critic_optimizer = optim.Adam(
-        self._critic_params, lr=self.critic_lr, fused=False
-      )
+      if critic_wd > 0.0:
+        self.critic_optimizer = optim.AdamW(
+          self._critic_params,
+          lr=self.critic_lr,
+          weight_decay=critic_wd,
+          fused=False,
+        )
+      else:
+        self.critic_optimizer = optim.Adam(
+          self._critic_params, lr=self.critic_lr, fused=False
+        )
 
     # Separate zero-sync GradScalers for fp16 (independent streams for L5!).
     use_scaler = self.is_cuda and self.precision == "fp16"
@@ -662,8 +686,9 @@ class ZeroSyncBfmPPO:
     else:
       for g in self.actor_optimizer.param_groups:
         g["lr"] = float(self.actor_lr)
-    if self._critic_lr_gpu is not None:
-      self._critic_lr_gpu.fill_(float(self.critic_lr))
+    if self._critic_lr_fp64 is not None and self._critic_lr_gpu is not None:
+      self._critic_lr_fp64.fill_(float(self.critic_lr))
+      self._critic_lr_gpu.copy_(self._critic_lr_fp64.to(torch.float32))
       for g in self.critic_optimizer.param_groups:
         g["lr"] = self._critic_lr_gpu
     else:
@@ -688,6 +713,11 @@ class ZeroSyncBfmPPO:
     """Restore Adam checkpoints (including model_500.pt) while preserving fused GPU kernels."""
     restore_adam_state_dict_preserving_fused(self.actor_optimizer, actor_sd)
     restore_adam_state_dict_preserving_fused(self.critic_optimizer, critic_sd)
+    if self.cfg.critic_weight_decay > 0.0:
+      for g in self.critic_optimizer.param_groups:
+        g["weight_decay"] = float(self.cfg.critic_weight_decay)
+        if "decoupled_weight_decay" in g:
+          g["decoupled_weight_decay"] = True
     if actor_lr is not None:
       self.actor_lr = float(actor_lr)
     else:
@@ -944,35 +974,53 @@ class ZeroSyncBfmPPO:
       dist.all_reduce(metrics_gpu, op=dist.ReduceOp.SUM)
       metrics_gpu[:4] /= float(self.world_size)
 
-    # Exact GPU float64 adaptive KL-LR update before the single coalesced D2H readback.
+    # Exact GPU float64 adaptive KL-LR update for BOTH actor & critic (matching original ScaleBFM)
+    # before the single coalesced D2H readback.
     if (
       self.cfg.schedule == "adaptive"
       and self.cfg.desired_kl > 0.0
       and self._actor_lr_fp64 is not None
       and self._actor_lr_gpu is not None
+      and self._critic_lr_fp64 is not None
+      and self._critic_lr_gpu is not None
     ):
       kl_t = metrics_gpu[3]
       a_bad_t = metrics_gpu[4]
       max_bad = float(max(n_updates, 1) * self.world_size)
-      # Never ratchet actor_lr when all Actor minibatches were skipped (non-finite) or KL is non-finite.
+      # Never ratchet LR when all Actor minibatches were skipped (non-finite) or KL is non-finite.
       has_valid_actor_step = (a_bad_t < max_bad) & torch.isfinite(kl_t)
       high_kl = has_valid_actor_step & (kl_t > (self.cfg.desired_kl * 2.0))
       low_kl = (
         has_valid_actor_step & (kl_t < (self.cfg.desired_kl / 2.0)) & (kl_t > 0.0)
       )
-      lr_down = (self._actor_lr_fp64 / 1.5).clamp_min(self.cfg.min_actor_lr)
-      lr_up = (self._actor_lr_fp64 * 1.5).clamp_max(self.cfg.max_actor_lr)
-      new_lr = torch.where(
-        high_kl, lr_down, torch.where(low_kl, lr_up, self._actor_lr_fp64)
+      a_lr_down = (self._actor_lr_fp64 / 1.5).clamp_min(self.cfg.min_actor_lr)
+      a_lr_up = (self._actor_lr_fp64 * 1.5).clamp_max(self.cfg.max_actor_lr)
+      new_a_lr = torch.where(
+        high_kl, a_lr_down, torch.where(low_kl, a_lr_up, self._actor_lr_fp64)
       )
-      self._actor_lr_fp64.copy_(new_lr)
+      c_lr_down = (self._critic_lr_fp64 / 1.5).clamp_min(self.cfg.min_critic_lr)
+      c_lr_up = (self._critic_lr_fp64 * 1.5).clamp_max(self.cfg.max_critic_lr)
+      new_c_lr = torch.where(
+        high_kl, c_lr_down, torch.where(low_kl, c_lr_up, self._critic_lr_fp64)
+      )
+      self._actor_lr_fp64.copy_(new_a_lr)
+      self._critic_lr_fp64.copy_(new_c_lr)
       if self.is_distributed and self.world_size > 1:
-        dist.broadcast(self._actor_lr_fp64, src=0)
+        lr_pair = torch.stack((self._actor_lr_fp64, self._critic_lr_fp64))
+        dist.broadcast(lr_pair, src=0)
+        self._actor_lr_fp64.copy_(lr_pair[0])
+        self._critic_lr_fp64.copy_(lr_pair[1])
       self._actor_lr_gpu.copy_(self._actor_lr_fp64.to(torch.float32))
-      packed = torch.cat((metrics_gpu, self._actor_lr_fp64.view(1)))
+      self._critic_lr_gpu.copy_(self._critic_lr_fp64.to(torch.float32))
+      packed = torch.cat(
+        (metrics_gpu, self._actor_lr_fp64.view(1), self._critic_lr_fp64.view(1))
+      )
       # SINGLE coalesced D2H sync for the ENTIRE PPO update!
-      v_avg, s_avg, e_avg, kl_avg, a_bad_n, c_bad_n, new_lr_val = packed.tolist()
-      self.actor_lr = float(new_lr_val)
+      v_avg, s_avg, e_avg, kl_avg, a_bad_n, c_bad_n, new_a_lr_val, new_c_lr_val = (
+        packed.tolist()
+      )
+      self.actor_lr = float(new_a_lr_val)
+      self.critic_lr = float(new_c_lr_val)
     else:
       v_avg, s_avg, e_avg, kl_avg, a_bad_n, c_bad_n = metrics_gpu.tolist()
       max_bad = float(max(n_updates, 1) * self.world_size)
@@ -984,8 +1032,10 @@ class ZeroSyncBfmPPO:
       ):
         if kl_avg > self.cfg.desired_kl * 2.0:
           self.actor_lr = max(self.cfg.min_actor_lr, self.actor_lr / 1.5)
+          self.critic_lr = max(self.cfg.min_critic_lr, self.critic_lr / 1.5)
         elif kl_avg < self.cfg.desired_kl / 2.0 and kl_avg > 0.0:
           self.actor_lr = min(self.cfg.max_actor_lr, self.actor_lr * 1.5)
+          self.critic_lr = min(self.cfg.max_critic_lr, self.critic_lr * 1.5)
         self._sync_lr_tensors()
 
     return {

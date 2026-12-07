@@ -422,7 +422,7 @@ class ScaleBfmRunner:
           print(
             f"[iter {it + 1:05d}] FPS={fps:9.0f} (col={t_col:.2f}s upd={t_upd:.2f}s) | "
             f"rew={stats['train/mean_step_reward']:.3f} | err_g={stats['train/error_body_pos_g']:.3f}m | "
-            f"v_loss={stats['loss/value']:.4f} | kl={stats['train/kl']:.4f} | alr={stats['train/actor_lr']:.2e}{nf_str}",
+            f"v_loss={stats['loss/value']:.4f} | kl={stats['train/kl']:.4f} | alr={stats['train/actor_lr']:.2e} | clr={stats['train/critic_lr']:.2e}{nf_str}",
             flush=True,
           )
 
