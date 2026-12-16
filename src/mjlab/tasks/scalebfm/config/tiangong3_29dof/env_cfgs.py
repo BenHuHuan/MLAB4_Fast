@@ -50,8 +50,22 @@ def make_tiangong3_scalebfm_env_cfg(
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto",
   gpu_cache_max_bytes: int | None = None,
   motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
+  preset: Literal["v7", "v8_sys0"] = "v7",
 ) -> ManagerBasedRlEnvCfg:
-  """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0."""
+  """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0.
+
+  Args:
+    preset:
+      - ``"v7"``: Original baseline ScaleBFM tracking config (100% backward compatible).
+      - ``"v8_sys0"``: Hardware-aligned System 0 upgrade adding 91 Nm real waist effort,
+        0-40 ms proprioceptive latency DR, 0.65-1.35x PD gain & 0.80-1.0x effort DR,
+        0-15 kg torso payload & aft CoM DR, 0.15-1.6 low-friction DR, and GPU-vectorized
+        smoothness (action_acc_l2, joint_acc_l2), normalized torque barrier, CoT power,
+        exact Tiangong 3 parallel-ankle ±50 Nm + singularity penalty, and arm-hip clearance.
+  """
+  is_v8 = preset == "v8_sys0"
+  obs_delay_max = 2 if (is_v8 and not play) else 0
+  obs_delay_hold = 0.85 if (is_v8 and not play) else 0.0
   actor_future_idx = (0, 1, 2, 3, 4, -1)
   critic_future_idx = (0, 1, 2, 4, 8, 16, 32)
 
@@ -59,18 +73,27 @@ def make_tiangong3_scalebfm_env_cfg(
     "projected_gravity": ObservationTermCfg(
       func=mdp.projected_gravity,
       noise=Unoise(n_min=-0.05, n_max=0.05),
+      delay_min_lag=0,
+      delay_max_lag=obs_delay_max,
+      delay_hold_prob=obs_delay_hold,
       history_length=BFM_CONTEXT_SIZE,
       flatten_history_dim=False,
     ),
     "base_ang_vel": ObservationTermCfg(
       func=mdp.base_ang_vel,
       noise=Unoise(n_min=-0.2, n_max=0.2),
+      delay_min_lag=0,
+      delay_max_lag=obs_delay_max,
+      delay_hold_prob=obs_delay_hold,
       history_length=BFM_CONTEXT_SIZE,
       flatten_history_dim=False,
     ),
     "joint_pos": ObservationTermCfg(
       func=mdp.joint_pos_rel,
       noise=Unoise(n_min=-0.01, n_max=0.01),
+      delay_min_lag=0,
+      delay_max_lag=obs_delay_max,
+      delay_hold_prob=obs_delay_hold,
       history_length=BFM_CONTEXT_SIZE,
       flatten_history_dim=False,
     ),
@@ -78,6 +101,9 @@ def make_tiangong3_scalebfm_env_cfg(
       func=mdp.joint_vel_rel,
       noise=Unoise(n_min=-0.5, n_max=0.5),
       scale=0.05,
+      delay_min_lag=0,
+      delay_max_lag=obs_delay_max,
+      delay_hold_prob=obs_delay_hold,
       history_length=BFM_CONTEXT_SIZE,
       flatten_history_dim=False,
     ),
@@ -281,6 +307,11 @@ def make_tiangong3_scalebfm_env_cfg(
     if use_capsule_collision
     else r"^ankle_roll_[lr]_link.*$"
   )
+  push_vel_range = (
+    {**VELOCITY_RANGE, "x": (-0.65, 0.65), "y": (-0.65, 0.65)}
+    if is_v8
+    else VELOCITY_RANGE
+  )
   events: dict[str, EventTermCfg] = {
     "foot_friction": EventTermCfg(
       mode="startup",
@@ -288,7 +319,7 @@ def make_tiangong3_scalebfm_env_cfg(
       params={
         "asset_cfg": SceneEntityCfg("robot", geom_names=(foot_geom_pattern,)),
         "operation": "abs",
-        "ranges": (0.3, 1.6),
+        "ranges": (0.15, 1.6) if is_v8 else (0.3, 1.6),
         "shared_random": True,
       },
     ),
@@ -298,7 +329,11 @@ def make_tiangong3_scalebfm_env_cfg(
       params={
         "asset_cfg": SceneEntityCfg("robot", body_names=("waist_pitch_link",)),
         "operation": "add",
-        "ranges": {0: (-0.025, 0.025), 1: (-0.05, 0.05), 2: (-0.05, 0.05)},
+        "ranges": (
+          {0: (-0.12, 0.06), 1: (-0.05, 0.05), 2: (-0.05, 0.08)}
+          if is_v8
+          else {0: (-0.025, 0.025), 1: (-0.05, 0.05), 2: (-0.05, 0.05)}
+        ),
       },
     ),
     "hand_mass": EventTermCfg(
@@ -309,16 +344,45 @@ def make_tiangong3_scalebfm_env_cfg(
           "robot", body_names=("wrist_roll_l_link", "wrist_roll_r_link")
         ),
         "operation": "add",
-        "ranges": (0.0, 1.0),
+        "ranges": (0.0, 2.5) if is_v8 else (0.0, 1.0),
       },
     ),
     "push_robot": EventTermCfg(
       func=mdp.push_by_setting_velocity,
       mode="interval",
       interval_range_s=(1.0, 3.0),
-      params={"velocity_range": VELOCITY_RANGE},
+      params={"velocity_range": push_vel_range},
     ),
   }
+  if is_v8:
+    events["torso_payload"] = EventTermCfg(
+      mode="startup",
+      func=dr.body_mass,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=("waist_pitch_link",)),
+        "operation": "add",
+        "ranges": (0.0, 15.0),
+      },
+    )
+    events["pd_gains"] = EventTermCfg(
+      mode="startup",
+      func=dr.pd_gains,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "kp_range": (0.65, 1.35),
+        "kd_range": (0.65, 1.35),
+        "operation": "scale",
+      },
+    )
+    events["effort_derating"] = EventTermCfg(
+      mode="startup",
+      func=dr.effort_limits,
+      params={
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "effort_limit_range": (0.80, 1.00),
+        "operation": "scale",
+      },
+    )
   if play:
     events = {}
 
@@ -348,7 +412,9 @@ def make_tiangong3_scalebfm_env_cfg(
       weight=1.0,
       params={"command_name": "motion", "std": 3.14},
     ),
-    "action_rate_l2": RewardTermCfg(func=mdp.action_rate_l2, weight=-1e-1),
+    "action_rate_l2": RewardTermCfg(
+      func=mdp.action_rate_l2, weight=-0.12 if is_v8 else -1e-1
+    ),
     "joint_limit": RewardTermCfg(
       func=mdp.joint_pos_limits,
       weight=-10.0,
@@ -356,6 +422,39 @@ def make_tiangong3_scalebfm_env_cfg(
     ),
     "survival": RewardTermCfg(func=mdp.is_alive, weight=1.0),
   }
+  if is_v8:
+    rewards["action_acc_l2"] = RewardTermCfg(func=mdp.action_acc_l2, weight=-0.03)
+    rewards["joint_acc_l2"] = RewardTermCfg(
+      func=mdp.joint_acc_l2,
+      weight=-2.5e-7,
+      params={"asset_cfg": SceneEntityCfg("robot", joint_names=(".*",))},
+    )
+    rewards["normalized_torque_barrier"] = RewardTermCfg(
+      func=mdp.NormalizedTorqueBarrier,
+      weight=-0.08,
+      params={"entity_name": "robot", "threshold": 0.80, "barrier_scale": 4.0},
+    )
+    rewards["mechanical_power_cot"] = RewardTermCfg(
+      func=mdp.MechanicalPowerCot,
+      weight=-0.03,
+      params={"entity_name": "robot", "robot_mass_kg": 65.82},
+    )
+    rewards["parallel_ankle_motor_singularity"] = RewardTermCfg(
+      func=mdp.ParallelAnkleMotorAndSingularityPenalty,
+      weight=-0.15,
+      params={
+        "entity_name": "robot",
+        "motor_limit_nm": 50.0,
+        "sat_threshold": 0.85,
+        "sat_barrier_scale": 6.0,
+        "singularity_scale": 8.0,
+      },
+    )
+    rewards["arm_hip_clearance"] = RewardTermCfg(
+      func=mdp.ArmHipClearancePenalty,
+      weight=-2.5,
+      params={"entity_name": "robot", "hip_margin_m": 0.145, "knee_margin_m": 0.135},
+    )
 
   terminations: dict[str, TerminationTermCfg] = {
     "time_out": TerminationTermCfg(func=mdp.time_out_bfm, time_out=True),
@@ -372,7 +471,8 @@ def make_tiangong3_scalebfm_env_cfg(
       terrain=TerrainEntityCfg(terrain_type="plane"),
       entities={
         "robot": get_tiangong3_bfm_robot_cfg(
-          use_capsule_collision=use_capsule_collision
+          use_capsule_collision=use_capsule_collision,
+          hardware_waist_effort=is_v8,
         )
       },
       num_envs=num_envs,
