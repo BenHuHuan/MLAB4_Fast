@@ -133,6 +133,21 @@ _ACTUATOR_SPECS = (
   (["wrist_pitch_.*_joint", "wrist_roll_.*_joint"], 40.0, 20.0, 2.0, 0.005, 0.35),
 )
 
+# Real-hardware 29-DOF actuator effort limits (Nm) matching Xmimic_sdk3 deploy.json & sdk_a_scene.xml
+TIANGONG3_29DOF_HW_EFFORT_LIMITS: tuple[float, ...] = (
+  235.0, 235.0, 150.0, 400.0, 55.0, 55.0,
+  235.0, 235.0, 150.0, 400.0, 55.0, 55.0,
+  91.0, 91.0, 91.0,
+  90.0, 90.0, 50.0, 50.0, 40.0, 40.0, 40.0,
+  90.0, 90.0, 50.0, 50.0, 40.0, 40.0, 40.0,
+)
+
+# Hardware-aligned actuator specs (enforces real 91 Nm waist limits matching deploy.json)
+_ACTUATOR_SPECS_HW_WAIST = tuple(
+  (patterns, 91.0 if any("waist_" in p for p in patterns) else eff, kp, kd, arm, scale)
+  for patterns, eff, kp, kd, arm, scale in _ACTUATOR_SPECS
+)
+
 TIANGONG3_29DOF_ACTION_SCALE: dict[str, float] = {}
 for _patterns, _eff, _kp, _kd, _arm, _scale in _ACTUATOR_SPECS:
   for _p in _patterns:
@@ -162,9 +177,11 @@ def _load_tiangong3_robot_spec(xml_path: Path | None = None) -> mujoco.MjSpec:
 def get_tiangong3_bfm_robot_cfg(
   *,
   use_capsule_collision: bool = True,
+  hardware_waist_effort: bool = False,
   xml_path: Path | None = None,
 ) -> EntityCfg:
   """Construct Tiangong 3 29-DOF EntityCfg with analytic capsule collisions enabled by default."""
+  specs = _ACTUATOR_SPECS_HW_WAIST if hardware_waist_effort else _ACTUATOR_SPECS
   actuators = tuple(
     BuiltinPositionActuatorCfg(
       target_names_expr=tuple(patterns),
@@ -173,7 +190,7 @@ def get_tiangong3_bfm_robot_cfg(
       damping=kd,
       armature=armature,
     )
-    for patterns, effort, kp, kd, armature, _ in _ACTUATOR_SPECS
+    for patterns, effort, kp, kd, armature, _ in specs
   )
   collisions: tuple[CollisionCfg, ...] = (
     (cast(CollisionCfg, Tiangong3CapsuleCollisionCfg()),)

@@ -61,6 +61,21 @@ from .observations import (
   target_body_vel_future_rel_to_robot_base_manual as target_body_vel_future_rel_to_robot_base_manual,
 )
 from .rewards import (
+  ArmHipClearancePenalty as ArmHipClearancePenalty,
+)
+from .rewards import (
+  MechanicalPowerCot as MechanicalPowerCot,
+)
+from .rewards import (
+  NormalizedTorqueBarrier as NormalizedTorqueBarrier,
+)
+from .rewards import (
+  ParallelAnkleMotorAndSingularityPenalty as ParallelAnkleMotorAndSingularityPenalty,
+)
+from .rewards import (
+  compute_tiangong3_ankle_jacobian_torch as compute_tiangong3_ankle_jacobian_torch,
+)
+from .rewards import (
   global_body_ang_vel as global_body_ang_vel,
 )
 from .rewards import (
