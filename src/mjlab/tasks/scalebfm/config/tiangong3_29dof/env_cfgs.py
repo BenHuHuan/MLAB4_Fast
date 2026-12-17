@@ -369,8 +369,8 @@ def make_tiangong3_scalebfm_env_cfg(
       func=dr.pd_gains,
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
-        "kp_range": (0.65, 1.35),
-        "kd_range": (0.65, 1.35),
+        "kp_range": (0.50, 1.35),
+        "kd_range": (0.50, 1.35),
         "operation": "scale",
       },
     )
