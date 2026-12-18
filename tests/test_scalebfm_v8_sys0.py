@@ -157,3 +157,66 @@ def test_v8_sys0_env_cuda_graph_and_ppo_step(tmp_path: Path, monkeypatch) -> Non
     assert (tmp_path / "logs" / "model_2.pt").exists()
   finally:
     env.close()
+
+
+@pytest.mark.skipif(
+  not (torch.cuda.is_available() and _FALLBACK_XML.exists()),
+  reason="Requires CUDA and Tiangong 3 XML",
+)
+def test_v85_heft_cuda_graph_and_payload_wrench(tmp_path: Path, monkeypatch) -> None:
+  """Verify v85_heft WindowedEndEffectorPayload applies real world-Z wrenches inside EnvFullStepGraph."""
+  import mjlab.tasks.scalebfm.assets.tiangong3_bfm as tg3_mod
+
+  monkeypatch.setattr(tg3_mod, "TIANGONG3_29DOF_XML", _FALLBACK_XML)
+  raw_dir = tmp_path / "raw"
+  raw_dir.mkdir()
+  t = np.linspace(0.0, 2.0, 101, dtype=np.float32)
+  root_pos = np.zeros((101, 3), dtype=np.float32)
+  root_pos[:, 2] = 0.99916
+  root_quat = np.zeros((101, 4), dtype=np.float32)
+  root_quat[:, 0] = 1.0
+  jpos = np.zeros((101, 29), dtype=np.float32)
+  p = raw_dir / "clip_0.npz"
+  np.savez(
+    p,
+    fps=np.array(50.0),
+    joint_names=np.array(TIANGONG3_29DOF_JOINT_NAMES),
+    root_pos_w=root_pos,
+    root_quat_w=root_quat,
+    joint_pos=jpos,
+  )
+  bank_dir = tmp_path / "bank"
+  pack_npz_list_to_memmap([p], bank_dir, workers=1)
+
+  cfg = make_tiangong3_scalebfm_env_cfg(
+    train_bank_dir=str(bank_dir),
+    test_bank_dir=str(bank_dir),
+    num_envs=32,
+    use_capsule_collision=True,
+    preset="v85_heft",
+  )
+  assert "heft_ee_payload" in cfg.events
+  env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
+  try:
+    env.reset()
+    runner = ScaleBfmRunner(
+      env,
+      log_dir=tmp_path / "logs",
+      model_size="m",
+      num_steps_per_env=20,
+      max_iterations=2,
+      save_interval=2,
+      eval_interval=999,
+      use_wandb=False,
+      ppo_cfg=ZeroSyncBfmPpoCfg(
+        num_learning_epochs=1, num_mini_batches=4, use_compile=False
+      ),
+    )
+    stats = runner.learn(num_iterations=2)
+    assert np.isfinite(stats["loss/value"])
+    assert np.isfinite(stats["loss/surrogate"])
+    # Verify non-zero downward world-Z end-effector wrenches were actively written to xfrc_applied inside CUDA Graph!
+    xfrc = env.sim.data.xfrc_applied
+    assert float(xfrc[:, :, 2].min().item()) < -5.0
+  finally:
+    env.close()

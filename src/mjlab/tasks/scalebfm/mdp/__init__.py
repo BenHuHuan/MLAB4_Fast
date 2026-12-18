@@ -6,6 +6,9 @@ from .commands import (
 from .commands import (
   BfmMotionCommandCfg as BfmMotionCommandCfg,
 )
+from .events import (
+  WindowedEndEffectorPayload as WindowedEndEffectorPayload,
+)
 from .math_utils import (
   calc_heading as calc_heading,
 )

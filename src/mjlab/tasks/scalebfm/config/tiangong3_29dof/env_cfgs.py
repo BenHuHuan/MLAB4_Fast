@@ -50,7 +50,7 @@ def make_tiangong3_scalebfm_env_cfg(
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto",
   gpu_cache_max_bytes: int | None = None,
   motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
-  preset: Literal["v7", "v8_sys0"] = "v7",
+  preset: Literal["v7", "v8_sys0", "v85_heft"] = "v7",
 ) -> ManagerBasedRlEnvCfg:
   """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0.
 
@@ -58,12 +58,16 @@ def make_tiangong3_scalebfm_env_cfg(
     preset:
       - ``"v7"``: Original baseline ScaleBFM tracking config (100% backward compatible).
       - ``"v8_sys0"``: Hardware-aligned System 0 upgrade adding 91 Nm real waist effort,
-        0-40 ms proprioceptive latency DR, 0.65-1.35x PD gain & 0.80-1.0x effort DR,
+        0-40 ms proprioceptive latency DR, 0.50-1.35x PD gain & 0.80-1.0x effort DR,
         0-15 kg torso payload & aft CoM DR, 0.15-1.6 low-friction DR, and GPU-vectorized
         smoothness (action_acc_l2, joint_acc_l2), normalized torque barrier, CoT power,
         exact Tiangong 3 parallel-ankle ±50 Nm + singularity penalty, and arm-hip clearance.
+      - ``"v85_heft"``: Everything in ``"v8_sys0"`` plus HEFT-inspired Windowed End-Effector
+        Payload Curriculum (mid-episode 2-16 kg symmetric two-hand box pickup/carry/release
+        and 1.5-10 kg asymmetric wrist wrenches with smooth ramp & WPC tilt guard).
   """
-  is_v8 = preset == "v8_sys0"
+  is_v8 = preset in ("v8_sys0", "v85_heft")
+  is_heft = preset == "v85_heft"
   obs_delay_max = 2 if (is_v8 and not play) else 0
   obs_delay_hold = 0.85 if (is_v8 and not play) else 0.0
   actor_future_idx = (0, 1, 2, 3, 4, -1)
@@ -381,6 +385,24 @@ def make_tiangong3_scalebfm_env_cfg(
         "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
         "effort_limit_range": (0.80, 1.00),
         "operation": "scale",
+      },
+    )
+  if is_heft:
+    events["heft_ee_payload"] = EventTermCfg(
+      mode="step",
+      func=mdp.WindowedEndEffectorPayload,
+      params={
+        "entity_name": "robot",
+        "body_names": ("left_tcp_link", "right_tcp_link"),
+        "p_unloaded": 0.25,
+        "p_symmetric": 0.55,
+        "sym_box_kg_range": (2.0, 16.0),
+        "asym_box_kg_range": (1.5, 10.0),
+        "onset_s_range": (0.5, 4.0),
+        "duration_s_range": (2.5, 6.5),
+        "ramp_s": 0.30,
+        "horiz_sway_n_at_12kg": 12.0,
+        "wrist_torque_nm_at_12kg": 3.5,
       },
     )
   if play:
