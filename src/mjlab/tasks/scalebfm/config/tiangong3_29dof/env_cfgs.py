@@ -403,6 +403,7 @@ def make_tiangong3_scalebfm_env_cfg(
         "ramp_s": 0.30,
         "horiz_sway_n_at_12kg": 12.0,
         "wrist_torque_nm_at_12kg": 3.5,
+        "tilt_gate_deg_range": (28.0, 48.0),
       },
     )
   if play:
@@ -474,8 +475,12 @@ def make_tiangong3_scalebfm_env_cfg(
     )
     rewards["arm_hip_clearance"] = RewardTermCfg(
       func=mdp.ArmHipClearancePenalty,
-      weight=-2.5,
-      params={"entity_name": "robot", "hip_margin_m": 0.145, "knee_margin_m": 0.135},
+      weight=-6.0 if is_heft else -2.5,
+      params={
+        "entity_name": "robot",
+        "hip_margin_m": 0.160 if is_heft else 0.145,
+        "knee_margin_m": 0.145 if is_heft else 0.135,
+      },
     )
 
   terminations: dict[str, TerminationTermCfg] = {

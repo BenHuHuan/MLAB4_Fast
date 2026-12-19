@@ -196,6 +196,9 @@ def test_v85_heft_cuda_graph_and_payload_wrench(tmp_path: Path, monkeypatch) -> 
     preset="v85_heft",
   )
   assert "heft_ee_payload" in cfg.events
+  assert cfg.events["heft_ee_payload"].params["tilt_gate_deg_range"] == (28.0, 48.0)
+  assert cfg.rewards["arm_hip_clearance"].weight == -6.0
+  assert cfg.rewards["arm_hip_clearance"].params["hip_margin_m"] == 0.160
   env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
   try:
     env.reset()
