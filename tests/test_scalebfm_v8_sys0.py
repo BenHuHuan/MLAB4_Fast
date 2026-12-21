@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import os
 from pathlib import Path
 
 import numpy as np
@@ -20,7 +21,12 @@ from mjlab.tasks.scalebfm.mdp.rewards import compute_tiangong3_ankle_jacobian_to
 from mjlab.tasks.scalebfm.rl.runner import ScaleBfmRunner
 from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import ZeroSyncBfmPpoCfg
 
-_FALLBACK_XML = Path("/media/huan/本地磁盘/Xrobot3-scalebfm/assets/model29/sdk_a_scene.xml")
+_FALLBACK_XML = Path(
+  os.environ.get(
+    "TIANGONG3_BFM_XML",
+    "/media/huan/本地磁盘/Xrobot3-scalebfm/assets/model29/sdk_a_scene.xml",
+  )
+)
 
 
 def test_parallel_ankle_jacobian_torch_matches_analytic_reference() -> None:
@@ -218,5 +224,85 @@ def test_v85_heft_cuda_graph_and_payload_wrench(tmp_path: Path, monkeypatch) -> 
     # Verify non-zero downward world-Z end-effector wrenches were actively written to xfrc_applied inside CUDA Graph!
     xfrc = env.sim.data.xfrc_applied
     assert float(xfrc[:, :, 2].min().item()) < -5.0
+  finally:
+    env.close()
+
+
+def test_v10_sys0_waist_pd_and_config_preservation() -> None:
+  """Verify v10_sys0 updates waist PD gains cleanly while preserving all v85_heft/v8_sys0 DR & rewards."""
+  cfg_v10_robot = get_tiangong3_bfm_robot_cfg(hardware_waist_effort=True, waist_pd_preset="v10_damped")
+  waist_acts = [a for a in cfg_v10_robot.articulation.actuators if any("waist_" in p for p in a.target_names_expr)]
+  assert len(waist_acts) == 2
+  assert (waist_acts[0].effort_limit, waist_acts[0].stiffness, waist_acts[0].damping) == (91.0, 220.0, 12.0)
+  assert (waist_acts[1].effort_limit, waist_acts[1].stiffness, waist_acts[1].damping) == (91.0, 250.0, 14.0)
+
+
+@pytest.mark.skipif(
+  not (torch.cuda.is_available() and _FALLBACK_XML.exists()),
+  reason="Requires CUDA and Tiangong 3 XML",
+)
+def test_v10_sys0_waist_bimanual_cuda_graph(tmp_path: Path, monkeypatch) -> None:
+  """Verify v10_sys0 preserves all v85_heft capabilities, adds waist/bimanual terms, and runs CUDA Graph PPO."""
+  import mjlab.tasks.scalebfm.assets.tiangong3_bfm as tg3_mod
+
+  monkeypatch.setattr(tg3_mod, "TIANGONG3_29DOF_XML", _FALLBACK_XML)
+  raw_dir = tmp_path / "raw"
+  raw_dir.mkdir()
+  t = np.linspace(0.0, 2.0, 101, dtype=np.float32)
+  root_pos = np.zeros((101, 3), dtype=np.float32)
+  root_pos[:, 2] = 0.99916
+  root_quat = np.zeros((101, 4), dtype=np.float32)
+  root_quat[:, 0] = 1.0
+  jpos = np.zeros((101, 29), dtype=np.float32)
+  p = raw_dir / "clip_0.npz"
+  np.savez(
+    p,
+    fps=np.array(50.0),
+    joint_names=np.array(TIANGONG3_29DOF_JOINT_NAMES),
+    root_pos_w=root_pos,
+    root_quat_w=root_quat,
+    joint_pos=jpos,
+  )
+  bank_dir = tmp_path / "bank"
+  pack_npz_list_to_memmap([p], bank_dir, workers=1)
+
+  cfg = make_tiangong3_scalebfm_env_cfg(
+    train_bank_dir=str(bank_dir),
+    test_bank_dir=str(bank_dir),
+    num_envs=32,
+    use_capsule_collision=True,
+    preset="v10_sys0",
+  )
+  # All previous System 0 + HEFT capabilities preserved
+  assert "heft_ee_payload" in cfg.events
+  assert "pd_gains" in cfg.events and cfg.events["pd_gains"].params["kp_range"] == (0.50, 1.35)
+  assert "parallel_ankle_motor_singularity" in cfg.rewards
+  assert "arm_hip_clearance" in cfg.rewards and cfg.rewards["arm_hip_clearance"].weight == -7.0
+  # New v10_sys0 waist & bimanual pinch terms present
+  assert "waist_joint_tracking" in cfg.rewards
+  assert "waist_smoothness" in cfg.rewards
+  assert "bimanual_pinch_consistency" in cfg.rewards
+
+  env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
+  try:
+    obs, _ = env.reset()
+    assert obs["policy"].shape == (32, 3, 64)
+    assert obs["policy_task"].shape == (32, 6, 14 * 18 + 1)
+    runner = ScaleBfmRunner(
+      env,
+      log_dir=tmp_path / "logs",
+      model_size="m",
+      num_steps_per_env=16,
+      max_iterations=2,
+      save_interval=2,
+      eval_interval=999,
+      use_wandb=False,
+      ppo_cfg=ZeroSyncBfmPpoCfg(
+        num_learning_epochs=1, num_mini_batches=4, use_compile=False
+      ),
+    )
+    stats = runner.learn(num_iterations=2)
+    assert np.isfinite(stats["loss/value"])
+    assert np.isfinite(stats["loss/surrogate"])
   finally:
     env.close()

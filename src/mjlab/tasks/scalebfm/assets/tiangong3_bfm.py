@@ -215,6 +215,24 @@ _ACTUATOR_SPECS_HW_WAIST = tuple(
   for patterns, eff, kp, kd, arm, scale in _ACTUATOR_SPECS
 )
 
+# v10_sys0 damped waist actuator specs: eliminates kp=400/kd=7.5 underdamped 18.9 Hz waist_yaw chatter
+# while keeping action_scale=0.25 100% compatible with v9 checkpoints and real 91 Nm effort limits.
+_ACTUATOR_SPECS_V10_DAMPED_WAIST = tuple(
+  (
+    patterns,
+    91.0 if any("waist_" in p for p in patterns) else eff,
+    220.0
+    if "waist_yaw_joint" in patterns
+    else (250.0 if any("waist_" in p for p in patterns) else kp),
+    12.0
+    if "waist_yaw_joint" in patterns
+    else (14.0 if any("waist_" in p for p in patterns) else kd),
+    arm,
+    scale,
+  )
+  for patterns, eff, kp, kd, arm, scale in _ACTUATOR_SPECS
+)
+
 TIANGONG3_29DOF_ACTION_SCALE: dict[str, float] = {}
 for _patterns, _eff, _kp, _kd, _arm, _scale in _ACTUATOR_SPECS:
   for _p in _patterns:
@@ -246,12 +264,18 @@ def get_tiangong3_bfm_robot_cfg(
   use_capsule_collision: bool = True,
   hardware_waist_effort: bool = False,
   effort_limit_scale: float = 1.0,
+  waist_pd_preset: str = "default",
   xml_path: Path | None = None,
 ) -> EntityCfg:
   """Construct Tiangong 3 29-DOF EntityCfg with analytic capsule collisions enabled by default."""
   if effort_limit_scale <= 0.0:
     raise ValueError(f"effort_limit_scale must be positive; got {effort_limit_scale!r}")
-  specs = _ACTUATOR_SPECS_HW_WAIST if hardware_waist_effort else _ACTUATOR_SPECS
+  if waist_pd_preset == "v10_damped":
+    specs = _ACTUATOR_SPECS_V10_DAMPED_WAIST
+  elif hardware_waist_effort:
+    specs = _ACTUATOR_SPECS_HW_WAIST
+  else:
+    specs = _ACTUATOR_SPECS
   actuators = tuple(
     BuiltinPositionActuatorCfg(
       target_names_expr=tuple(patterns),

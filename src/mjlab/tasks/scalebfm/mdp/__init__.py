@@ -97,6 +97,9 @@ from .rewards import (
   ArmHipClearancePenalty as ArmHipClearancePenalty,
 )
 from .rewards import (
+  BimanualPinchConsistencyReward as BimanualPinchConsistencyReward,
+)
+from .rewards import (
   MechanicalPowerCot as MechanicalPowerCot,
 )
 from .rewards import (
@@ -104,6 +107,12 @@ from .rewards import (
 )
 from .rewards import (
   ParallelAnkleMotorAndSingularityPenalty as ParallelAnkleMotorAndSingularityPenalty,
+)
+from .rewards import (
+  WaistJointTrackingReward as WaistJointTrackingReward,
+)
+from .rewards import (
+  WaistSmoothnessPenalty as WaistSmoothnessPenalty,
 )
 from .rewards import (
   compute_tiangong3_ankle_jacobian_torch as compute_tiangong3_ankle_jacobian_torch,

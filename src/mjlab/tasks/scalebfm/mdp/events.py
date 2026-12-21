@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import torch
@@ -47,6 +48,10 @@ class WindowedEndEffectorPayload:
     self._ramp_s: float = max(float(cfg.params.get("ramp_s", 0.30)), self._dt)
     self._horiz_sway_n_at_12kg: float = float(cfg.params.get("horiz_sway_n_at_12kg", 12.0))
     self._wrist_torque_nm_at_12kg: float = float(cfg.params.get("wrist_torque_nm_at_12kg", 3.5))
+    tilt_lo_deg, tilt_hi_deg = cfg.params.get("tilt_gate_deg_range", (28.0, 48.0))
+    self._tilt_cos_hi: float = math.cos(math.radians(float(tilt_lo_deg)))
+    self._tilt_cos_lo: float = math.cos(math.radians(float(tilt_hi_deg)))
+    self._tilt_cos_span: float = max(self._tilt_cos_hi - self._tilt_cos_lo, 1e-4)
 
     N = self._num_envs
     dev = self._device
@@ -127,10 +132,11 @@ class WindowedEndEffectorPayload:
     down = ((self._t_off + self._ramp_s - t) / self._ramp_s).clamp(0.0, 1.0)
     env_alpha = torch.minimum(up, down)
 
-    # HEFT WPC safe tilt attenuation: attenuate smoothly between 35 deg (cos=0.82) and 55 deg (cos=0.57)
+    # HEFT WPC safe tilt attenuation: attenuate smoothly across tilt_gate_deg_range (default 28 -> 48 deg)
+    # so heavy downward hand wrenches never pull torso pitch past 65 deg during double-knee kneel descent.
     # projected_gravity_b[:, 2] is -cos(tilt_angle) in [-1, 1]
     cos_tilt = (-self._asset.data.projected_gravity_b[:, 2]).clamp(-1.0, 1.0)
-    tilt_gate = ((cos_tilt - 0.57) / (0.82 - 0.57)).clamp(0.0, 1.0)
+    tilt_gate = ((cos_tilt - self._tilt_cos_lo) / self._tilt_cos_span).clamp(0.0, 1.0)
 
     gain = (env_alpha * tilt_gate).view(self._num_envs, 1, 1)
     forces = self._target_f * gain
