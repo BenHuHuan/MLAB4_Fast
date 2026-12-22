@@ -516,12 +516,20 @@ def make_tiangong3_scalebfm_env_cfg(
     rewards["total_power_limit_margin"] = RewardTermCfg(
       func=mdp.TotalPowerLimitMargin,
       weight=-4.0,
-      params={"action_name": "joint_pos", "soft_ratio": 0.90, "barrier_mode": "two_stage"},
+      params={
+        "action_name": "joint_pos",
+        "soft_ratio": 0.90,
+        "barrier_mode": "two_stage",
+      },
     )
     rewards["total_power_50ms_margin"] = RewardTermCfg(
       func=mdp.TotalPower50msMargin,
       weight=-4.0,
-      params={"action_name": "joint_pos", "soft_ratio": 0.90, "barrier_mode": "two_stage"},
+      params={
+        "action_name": "joint_pos",
+        "soft_ratio": 0.90,
+        "barrier_mode": "two_stage",
+      },
     )
 
   terminations: dict[str, TerminationTermCfg] = {

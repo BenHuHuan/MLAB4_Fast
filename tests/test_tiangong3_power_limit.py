@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import importlib
 import sys
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pytest
 import torch
 
+from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.envs.mega_step_graph import EnvFullStepGraph
 from mjlab.envs.mdp.actions import JointPositionActionCfg
+from mjlab.envs.mega_step_graph import EnvFullStepGraph
 from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
   TIANGONG3_29DOF_HW_EFFORT_LIMITS,
   TIANGONG3_29DOF_JOINT_NAMES,
@@ -39,15 +42,24 @@ from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import ZeroSyncBfmPpoCfg
 _FALLBACK_XML_CANDIDATES = (
   Path("/media/huan/本地磁盘/Xrobot3-scalebfm/assets/model29/sdk_a_scene.xml"),
   Path("/media/huan/本地磁盘/Xrobot3/assets/model29/sdk_a_scene.xml"),
-  Path("/media/huan/本地磁盘/stable_mimic/data/assets/tiangong3/model29/sdk_a_scene.xml"),
+  Path(
+    "/media/huan/本地磁盘/stable_mimic/data/assets/tiangong3/model29/sdk_a_scene.xml"
+  ),
 )
-_FALLBACK_XML = next((p for p in _FALLBACK_XML_CANDIDATES if p.exists()), _FALLBACK_XML_CANDIDATES[0])
+_FALLBACK_XML = next(
+  (p for p in _FALLBACK_XML_CANDIDATES if p.exists()), _FALLBACK_XML_CANDIDATES[0]
+)
 
 
 def test_opt_in_backward_compatibility_default_off() -> None:
   """Default power_limit_w=None leaves v7 / v8_sys0 / v85_heft configs 100% untouched."""
-  for preset in ("v7", "v8_sys0", "v85_heft"):
-    cfg = make_tiangong3_scalebfm_env_cfg(num_envs=16, preset=preset)  # type: ignore[arg-type]
+  presets: tuple[Literal["v7", "v8_sys0", "v85_heft"], ...] = (
+    "v7",
+    "v8_sys0",
+    "v85_heft",
+  )
+  for preset in presets:
+    cfg = make_tiangong3_scalebfm_env_cfg(num_envs=16, preset=preset)
     assert type(cfg.actions["joint_pos"]) is JointPositionActionCfg
     assert "hardware_safety_power_dr" not in cfg.events
     assert "total_power_limit_margin" not in cfg.rewards
@@ -71,11 +83,15 @@ def test_opt_in_backward_compatibility_default_off() -> None:
   assert cfg_play.events == {}
 
   # Effort limit scaling aligns 90% physical cap including real 91 Nm waist limits.
-  rob_90 = get_tiangong3_bfm_robot_cfg(hardware_waist_effort=True, effort_limit_scale=0.90)
+  rob_90 = get_tiangong3_bfm_robot_cfg(
+    hardware_waist_effort=True, effort_limit_scale=0.90
+  )
+  assert rob_90.articulation is not None
   waist_eff = [
     a.effort_limit
     for a in rob_90.articulation.actuators
-    if any("waist_" in p for p in a.target_names_expr)
+    if isinstance(a, BuiltinPositionActuatorCfg)
+    and any("waist_" in p for p in a.target_names_expr)
   ]
   assert np.allclose(waist_eff, [91.0 * 0.90, 91.0 * 0.90])
 
@@ -87,21 +103,69 @@ def test_analytical_power_projection_math_and_cross_repo_parity() -> None:
   d = 29
   kp_np = np.array(
     [
-      300, 300, 150, 350, 55, 38,
-      300, 300, 150, 350, 55, 38,
-      400, 400, 400,
-      150, 150, 130, 130, 50, 20, 20,
-      150, 150, 130, 130, 50, 20, 20,
+      300,
+      300,
+      150,
+      350,
+      55,
+      38,
+      300,
+      300,
+      150,
+      350,
+      55,
+      38,
+      400,
+      400,
+      400,
+      150,
+      150,
+      130,
+      130,
+      50,
+      20,
+      20,
+      150,
+      150,
+      130,
+      130,
+      50,
+      20,
+      20,
     ],
     dtype=np.float64,
   )
   kd_np = np.array(
     [
-      15, 15, 7.5, 15, 3.75, 2.1,
-      15, 15, 7.5, 15, 3.75, 2.1,
-      7.5, 15, 15,
-      7.4, 7.4, 5.9, 5.9, 5.0, 2.0, 2.0,
-      7.4, 7.4, 5.9, 5.9, 5.0, 2.0, 2.0,
+      15,
+      15,
+      7.5,
+      15,
+      3.75,
+      2.1,
+      15,
+      15,
+      7.5,
+      15,
+      3.75,
+      2.1,
+      7.5,
+      15,
+      15,
+      7.4,
+      7.4,
+      5.9,
+      5.9,
+      5.0,
+      2.0,
+      2.0,
+      7.4,
+      7.4,
+      5.9,
+      5.9,
+      5.0,
+      2.0,
+      2.0,
     ],
     dtype=np.float64,
   )
@@ -159,7 +223,8 @@ def test_analytical_power_projection_math_and_cross_repo_parity() -> None:
   if (xrobot_sdk / "common" / "torque_limiter.py").is_file():
     if str(xrobot_sdk) not in sys.path:
       sys.path.insert(0, str(xrobot_sdk))
-    from common.torque_limiter import clamp_pd_target_by_total_power
+    tl_mod = importlib.import_module("common.torque_limiter")
+    clamp_pd_target_by_total_power = tl_mod.clamp_pd_target_by_total_power
 
     max_alpha_diff = 0.0
     max_q_diff = 0.0
@@ -190,7 +255,9 @@ def test_two_stage_barrier_and_3level_alarm_monitor() -> None:
   powers = torch.tensor(
     [[168.0], [2430.0], [2565.0], [2700.0], [3000.0], [4500.0], [7000.0]]
   )
-  costs = compute_power_barrier_cost(powers, peak, soft_ratio=0.90, barrier_mode="two_stage")
+  costs = compute_power_barrier_cost(
+    powers, peak, soft_ratio=0.90, barrier_mode="two_stage"
+  )
   assert float(costs[0]) == 0.0
   assert float(costs[1]) == 0.0
   assert abs(float(costs[2]) - 0.25) < 1e-5
@@ -226,7 +293,9 @@ def test_two_stage_barrier_and_3level_alarm_monitor() -> None:
   not (torch.cuda.is_available() and _FALLBACK_XML.exists()),
   reason="Requires CUDA and Tiangong 3 XML",
 )
-def test_power_limit_env_cuda_graph_dr_and_ppo_step(tmp_path: Path, monkeypatch) -> None:
+def test_power_limit_env_cuda_graph_dr_and_ppo_step(
+  tmp_path: Path, monkeypatch
+) -> None:
   """Verify opt-in 2,700 W power limit runs inside EnvFullStepGraph with DR, obs parity, & PPO."""
   import mjlab.tasks.scalebfm.assets.tiangong3_bfm as tg3_mod
 
@@ -274,10 +343,12 @@ def test_power_limit_env_cuda_graph_dr_and_ppo_step(tmp_path: Path, monkeypatch)
     )
     # Large action saturates power cap (alpha < 1) while obs["action"] still records raw_action!
     big_act = torch.full((16, 29), 8.0, device="cuda:0")
-    obs, _, _, _, _ = env_play.step(big_act)
+    obs_play, _, _, _, _ = env_play.step(big_act)
+    act_obs_play = obs_play["action"]
+    assert isinstance(act_obs_play, torch.Tensor)
     assert float(act.last_power_alpha.min().item()) < 0.95
     assert float(act.last_post_clip_power_w.max().item()) <= 2700.5
-    assert torch.allclose(obs["action"][:, -1, :], big_act)
+    assert torch.allclose(act_obs_play[:, -1, :], big_act)
     # True simulated substep power was captured across all decimation=4 substeps!
     assert float(act.substep_power_w.max().item()) > TIANGONG3_POWER_IDLE_W
   finally:
@@ -298,8 +369,10 @@ def test_power_limit_env_cuda_graph_dr_and_ppo_step(tmp_path: Path, monkeypatch)
     assert ok_graph, f"Power-limited env broke EnvFullStepGraph compatibility: {reason}"
 
     obs, _ = env.reset()
-    assert obs["policy"].shape == (32, 3, 64)
-    assert obs["action"].shape == (32, 3, 29)
+    pol_obs = obs["policy"]
+    act_obs = obs["action"]
+    assert isinstance(pol_obs, torch.Tensor) and pol_obs.shape == (32, 3, 64)
+    assert isinstance(act_obs, torch.Tensor) and act_obs.shape == (32, 3, 29)
 
     act = env.action_manager.get_term("joint_pos")
     assert isinstance(act, PowerLimitedJointPositionAction)

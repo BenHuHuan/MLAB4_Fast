@@ -333,7 +333,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     self.unclamped_targets = torch.zeros_like(self._raw_actions)
     self.onset_q_meas = torch.zeros_like(self._raw_actions)
     self.onset_dq = torch.zeros_like(self._raw_actions)
-    self.last_power_alpha = torch.ones((n_envs, 1), device=self.device, dtype=torch.float32)
+    self.last_power_alpha = torch.ones(
+      (n_envs, 1), device=self.device, dtype=torch.float32
+    )
     self.last_pre_clip_power_w = torch.full(
       (n_envs, 1), float(cfg.idle_power_w), device=self.device, dtype=torch.float32
     )
@@ -348,7 +350,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     )
 
     # Substep-resolution 50 ms sliding window buffer (idle-prefilled to avoid reset artifacts).
-    self._substep_window_len = max(1, int(round(float(cfg.window_s) / self._physics_dt)))
+    self._substep_window_len = max(
+      1, int(round(float(cfg.window_s) / self._physics_dt))
+    )
     tail_len = max(0, self._substep_window_len - 1)
     self.substep_power_w = torch.full(
       (n_envs, self._decimation),
@@ -369,7 +373,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     self.last_alarm_mask = torch.zeros(n_envs, device=self.device, dtype=torch.bool)
     self.last_critical_mask = torch.zeros(n_envs, device=self.device, dtype=torch.bool)
     self._sustained_steps = (
-      max(1, int(round(float(cfg.alarm_sustained_ms) / max(1e-6, self._step_dt * 1000.0))))
+      max(
+        1, int(round(float(cfg.alarm_sustained_ms) / max(1e-6, self._step_dt * 1000.0)))
+      )
       if float(cfg.alarm_sustained_ms) > 0.0
       else 0
     )
@@ -521,7 +527,8 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     else:
       # Fallback for standalone unit tests calling process_actions() without stepping physics.
       tau_exec_onset = torch.clamp(
-        self.kp * (self._processed_actions - self.onset_q_meas) - self.kd * self.onset_dq,
+        self.kp * (self._processed_actions - self.onset_q_meas)
+        - self.kd * self.onset_dq,
         min=-tau_bound,
         max=tau_bound,
       )
@@ -708,11 +715,12 @@ class TotalPowerLimitMargin:
     self._tail_slope: float = float(cfg.params.get("tail_slope", 1.5))
     self._tail_knee_u: float = float(cfg.params.get("tail_knee_u", 4.0))
     self._max_cost: float = float(cfg.params.get("max_cost", 40.0))
-    self._term = env.action_manager.get_term(self._action_name)
-    if not isinstance(self._term, PowerLimitedJointPositionAction):
+    term = env.action_manager.get_term(self._action_name)
+    if not isinstance(term, PowerLimitedJointPositionAction):
       raise RuntimeError(
         f"TotalPowerLimitMargin requires PowerLimitedJointPositionAction on '{self._action_name}'"
       )
+    self._term: PowerLimitedJointPositionAction = term
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     del env_ids
@@ -748,11 +756,12 @@ class TotalPower50msMargin:
     self._tail_slope: float = float(cfg.params.get("tail_slope", 1.5))
     self._tail_knee_u: float = float(cfg.params.get("tail_knee_u", 4.0))
     self._max_cost: float = float(cfg.params.get("max_cost", 40.0))
-    self._term = env.action_manager.get_term(self._action_name)
-    if not isinstance(self._term, PowerLimitedJointPositionAction):
+    term = env.action_manager.get_term(self._action_name)
+    if not isinstance(term, PowerLimitedJointPositionAction):
       raise RuntimeError(
         f"TotalPower50msMargin requires PowerLimitedJointPositionAction on '{self._action_name}'"
       )
+    self._term: PowerLimitedJointPositionAction = term
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     del env_ids
@@ -787,7 +796,9 @@ class PowerPeakAlarmMonitor:
     self,
     joint_names: list[str] | tuple[str, ...] = TIANGONG3_29DOF_JOINT_NAMES,
     *,
-    ct_scale: np.ndarray | list[float] | tuple[float, ...] = TIANGONG3_29DOF_POWER_CT_SCALE,
+    ct_scale: np.ndarray
+    | list[float]
+    | tuple[float, ...] = TIANGONG3_29DOF_POWER_CT_SCALE,
     winding_r: float | np.ndarray | list[float] = TIANGONG3_POWER_WINDING_R_NOMINAL,
     efficiency: float = TIANGONG3_POWER_EFFICIENCY,
     idle_power_w: float = TIANGONG3_POWER_IDLE_W,
@@ -812,7 +823,7 @@ class PowerPeakAlarmMonitor:
       raise ValueError(
         f"ct_scale must be finite positive array of shape ({n},); got {self.ct_scale.shape}"
       )
-    if np.isscalar(winding_r):
+    if isinstance(winding_r, (int, float, np.number)):
       r_val = float(winding_r)
       if not math.isfinite(r_val) or r_val < 0.0:
         raise ValueError(f"winding_r must be finite >= 0; got {winding_r!r}")
