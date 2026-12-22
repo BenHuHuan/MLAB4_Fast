@@ -88,9 +88,10 @@ def test_opt_in_backward_compatibility_default_off() -> None:
   )
   assert rob_90.articulation is not None
   waist_eff = [
-    a.effort_limit
+    float(a.effort_limit)
     for a in rob_90.articulation.actuators
     if isinstance(a, BuiltinPositionActuatorCfg)
+    and a.effort_limit is not None
     and any("waist_" in p for p in a.target_names_expr)
   ]
   assert np.allclose(waist_eff, [91.0 * 0.90, 91.0 * 0.90])

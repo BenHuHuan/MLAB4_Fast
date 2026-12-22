@@ -257,10 +257,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
   window without modifying `EnvFullStepGraph` or `ManagerBasedRlEnv`.
   """
 
-  cfg: PowerLimitedJointPositionActionCfg
-
   def __init__(self, cfg: PowerLimitedJointPositionActionCfg, env: ManagerBasedRlEnv):
     super().__init__(cfg=cfg, env=env)
+    self._power_cfg: PowerLimitedJointPositionActionCfg = cfg
     self._env_ref = env
     self._decimation = max(1, int(env.cfg.decimation))
     self._physics_dt = float(env.physics_dt)
@@ -393,8 +392,8 @@ class PowerLimitedJointPositionAction(JointPositionAction):
       dq_sim,
       self.ct_scale,
       self.env_winding_r,
-      efficiency=self.cfg.efficiency,
-      idle_power_w=self.cfg.idle_power_w,
+      efficiency=self._power_cfg.efficiency,
+      idle_power_w=self._power_cfg.idle_power_w,
     )
     self.substep_power_w[:, slot].copy_(p_sub.squeeze(-1))
 
@@ -416,8 +415,8 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     self.onset_q_meas.copy_(q_meas)
     self.onset_dq.copy_(dq)
 
-    tau_cap = self.tau_cap if self.cfg.pre_clamp_torque else None
-    if self.cfg.apply_hard_envelope:
+    tau_cap = self.tau_cap if self._power_cfg.pre_clamp_torque else None
+    if self._power_cfg.apply_hard_envelope:
       q_safe, alpha, p_before, p_after = clamp_pd_target_by_total_power_torch(
         self.unclamped_targets,
         self.onset_q_meas,
@@ -427,9 +426,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
         self.ct_scale,
         self.env_winding_r,
         self.env_peak_power_w,
-        idle_power_w=self.cfg.idle_power_w,
-        efficiency=self.cfg.efficiency,
-        safety_margin=self.cfg.safety_margin,
+        idle_power_w=self._power_cfg.idle_power_w,
+        efficiency=self._power_cfg.efficiency,
+        safety_margin=self._power_cfg.safety_margin,
         tau_cap=tau_cap,
       )
       self._processed_actions.copy_(q_safe)
@@ -452,8 +451,8 @@ class PowerLimitedJointPositionAction(JointPositionAction):
         self.onset_dq,
         self.ct_scale,
         self.env_winding_r,
-        efficiency=self.cfg.efficiency,
-        idle_power_w=self.cfg.idle_power_w,
+        efficiency=self._power_cfg.efficiency,
+        idle_power_w=self._power_cfg.idle_power_w,
       )
       self._processed_actions.copy_(q_work)
       self.last_power_alpha.fill_(1.0)
@@ -500,16 +499,16 @@ class PowerLimitedJointPositionAction(JointPositionAction):
       self.onset_dq,
       self.ct_scale,
       self.env_winding_r,
-      efficiency=self.cfg.efficiency,
-      idle_power_w=self.cfg.idle_power_w,
+      efficiency=self._power_cfg.efficiency,
+      idle_power_w=self._power_cfg.idle_power_w,
     )
     p_pre_end, _, _ = estimate_total_electrical_power_torch(
       tau_pre_end,
       dq_end,
       self.ct_scale,
       self.env_winding_r,
-      efficiency=self.cfg.efficiency,
-      idle_power_w=self.cfg.idle_power_w,
+      efficiency=self._power_cfg.efficiency,
+      idle_power_w=self._power_cfg.idle_power_w,
     )
     torch.maximum(p_pre_onset, p_pre_end, out=self.step_pre_clip_power_peak_w)
 
@@ -542,16 +541,16 @@ class PowerLimitedJointPositionAction(JointPositionAction):
         self.onset_dq,
         self.ct_scale,
         self.env_winding_r,
-        efficiency=self.cfg.efficiency,
-        idle_power_w=self.cfg.idle_power_w,
+        efficiency=self._power_cfg.efficiency,
+        idle_power_w=self._power_cfg.idle_power_w,
       )
       p_exec_end, _, _ = estimate_total_electrical_power_torch(
         tau_exec_end,
         dq_end,
         self.ct_scale,
         self.env_winding_r,
-        efficiency=self.cfg.efficiency,
-        idle_power_w=self.cfg.idle_power_w,
+        efficiency=self._power_cfg.efficiency,
+        idle_power_w=self._power_cfg.idle_power_w,
       )
       p_step_avg = 0.5 * (p_exec_onset + p_exec_end)
       self.substep_power_w.copy_(p_step_avg.expand(-1, self._decimation))
@@ -568,9 +567,9 @@ class PowerLimitedJointPositionAction(JointPositionAction):
 
     # Branchless 3-level alarm latches.
     peak_flat = self.env_peak_power_w.squeeze(-1)
-    warn_w = peak_flat * float(self.cfg.alarm_warn_ratio)
+    warn_w = peak_flat * float(self._power_cfg.alarm_warn_ratio)
     alarm_w = peak_flat
-    crit_w = peak_flat * float(self.cfg.alarm_critical_ratio)
+    crit_w = peak_flat * float(self._power_cfg.alarm_critical_ratio)
     is_warn = p_50ms_flat > warn_w
     is_alarm = p_50ms_flat > alarm_w
     is_crit = p_50ms_flat > crit_w
@@ -596,10 +595,10 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     super().reset(env_ids)
     sel = slice(None) if env_ids is None else env_ids
     if self.power_substep_tail.shape[1] > 0:
-      self.power_substep_tail[sel] = float(self.cfg.idle_power_w)
-    self.substep_power_w[sel] = float(self.cfg.idle_power_w)
-    self.step_pre_clip_power_peak_w[sel] = float(self.cfg.idle_power_w)
-    self.step_power_50ms_w[sel] = float(self.cfg.idle_power_w)
+      self.power_substep_tail[sel] = float(self._power_cfg.idle_power_w)
+    self.substep_power_w[sel] = float(self._power_cfg.idle_power_w)
+    self.step_pre_clip_power_peak_w[sel] = float(self._power_cfg.idle_power_w)
+    self.step_power_50ms_w[sel] = float(self._power_cfg.idle_power_w)
     self.last_power_alpha[sel] = 1.0
     self.power_alarm_streak[sel] = 0
     self.last_warn_mask[sel] = False
@@ -613,7 +612,7 @@ class PowerLimitedJointPositionAction(JointPositionAction):
     mask = reset_mask.to(device=self.device, dtype=torch.bool)
     super().reset_masked(mask)
     mask_2d = mask.unsqueeze(-1)
-    idle = float(self.cfg.idle_power_w)
+    idle = float(self._power_cfg.idle_power_w)
     if self.power_substep_tail.shape[1] > 0:
       self.power_substep_tail.masked_fill_(mask_2d, idle)
     self.substep_power_w.masked_fill_(mask_2d, idle)
