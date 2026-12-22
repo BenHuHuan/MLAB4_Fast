@@ -21,6 +21,8 @@ from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
   TIANGONG3_29DOF_ACTION_SCALE,
   TIANGONG3_29DOF_BODY_NAMES,
   TIANGONG3_29DOF_MODE_CANDIDATES,
+  TIANGONG3_POWER_TORQUE_RATIO,
+  TIANGONG3_POWER_WINDING_R_DR_RANGE,
   get_tiangong3_bfm_robot_cfg,
 )
 from mjlab.terrains import TerrainEntityCfg
@@ -51,6 +53,8 @@ def make_tiangong3_scalebfm_env_cfg(
   gpu_cache_max_bytes: int | None = None,
   motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
   preset: Literal["v7", "v8_sys0", "v85_heft"] = "v7",
+  power_limit_w: float | None = None,
+  power_torque_ratio: float = TIANGONG3_POWER_TORQUE_RATIO,
 ) -> ManagerBasedRlEnvCfg:
   """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0.
 
@@ -65,6 +69,16 @@ def make_tiangong3_scalebfm_env_cfg(
       - ``"v85_heft"``: Everything in ``"v8_sys0"`` plus HEFT-inspired Windowed End-Effector
         Payload Curriculum (mid-episode 2-16 kg symmetric two-hand box pickup/carry/release
         and 1.5-10 kg asymmetric wrist wrenches with smooth ramp & WPC tilt guard).
+    power_limit_w:
+      - ``None`` (default): Disabled; 100% backward compatible with existing presets.
+      - Positive float (e.g. ``2700.0``): Opt-in hardware-calibrated Tiangong 3 whole-body
+        DC bus electrical power limiter (`power_torque_ratio` pre-torque clamp + analytical
+        power projection, `[0.08, 0.14]` Ohm winding-resistance reset DR, and two-stage
+        90%/100% pre-clip + 50 ms substep power barrier rewards; `export_in_onnx=False`
+        action-history parity preserved).
+    power_torque_ratio:
+      - Per-joint actuator & PD pre-torque limit scale when ``power_limit_w`` is enabled
+        (default ``0.90``, matching onboard `torque_limit_scale: 0.9` on `Xmimic_sdk3`).
   """
   is_v8 = preset in ("v8_sys0", "v85_heft")
   is_heft = preset == "v85_heft"
@@ -281,14 +295,26 @@ def make_tiangong3_scalebfm_env_cfg(
     ),
   }
 
-  actions: dict[str, ActionTermCfg] = {
-    "joint_pos": JointPositionActionCfg(
-      entity_name="robot",
-      actuator_names=(".*",),
-      scale=TIANGONG3_29DOF_ACTION_SCALE,
-      use_default_offset=True,
-    )
-  }
+  if power_limit_w is not None:
+    actions: dict[str, ActionTermCfg] = {
+      "joint_pos": mdp.PowerLimitedJointPositionActionCfg(
+        entity_name="robot",
+        actuator_names=(".*",),
+        scale=TIANGONG3_29DOF_ACTION_SCALE,
+        use_default_offset=True,
+        peak_power_w=float(power_limit_w),
+        torque_limit_ratio=float(power_torque_ratio),
+      )
+    }
+  else:
+    actions = {
+      "joint_pos": JointPositionActionCfg(
+        entity_name="robot",
+        actuator_names=(".*",),
+        scale=TIANGONG3_29DOF_ACTION_SCALE,
+        use_default_offset=True,
+      )
+    }
 
   commands: dict[str, CommandTermCfg] = {
     "motion": mdp.BfmMotionCommandCfg(
@@ -405,6 +431,15 @@ def make_tiangong3_scalebfm_env_cfg(
         "wrist_torque_nm_at_12kg": 3.5,
       },
     )
+  if power_limit_w is not None:
+    events["hardware_safety_power_dr"] = EventTermCfg(
+      mode="reset",
+      func=mdp.randomize_power_limit_params,
+      params={
+        "action_name": "joint_pos",
+        "winding_r_range": TIANGONG3_POWER_WINDING_R_DR_RANGE,
+      },
+    )
   if play:
     events = {}
 
@@ -477,6 +512,25 @@ def make_tiangong3_scalebfm_env_cfg(
       weight=-2.5,
       params={"entity_name": "robot", "hip_margin_m": 0.145, "knee_margin_m": 0.135},
     )
+  if power_limit_w is not None:
+    rewards["total_power_limit_margin"] = RewardTermCfg(
+      func=mdp.TotalPowerLimitMargin,
+      weight=-4.0,
+      params={
+        "action_name": "joint_pos",
+        "soft_ratio": 0.90,
+        "barrier_mode": "two_stage",
+      },
+    )
+    rewards["total_power_50ms_margin"] = RewardTermCfg(
+      func=mdp.TotalPower50msMargin,
+      weight=-4.0,
+      params={
+        "action_name": "joint_pos",
+        "soft_ratio": 0.90,
+        "barrier_mode": "two_stage",
+      },
+    )
 
   terminations: dict[str, TerminationTermCfg] = {
     "time_out": TerminationTermCfg(func=mdp.time_out_bfm, time_out=True),
@@ -494,7 +548,10 @@ def make_tiangong3_scalebfm_env_cfg(
       entities={
         "robot": get_tiangong3_bfm_robot_cfg(
           use_capsule_collision=use_capsule_collision,
-          hardware_waist_effort=is_v8,
+          hardware_waist_effort=is_v8 or (power_limit_w is not None),
+          effort_limit_scale=float(power_torque_ratio)
+          if power_limit_w is not None
+          else 1.0,
         )
       },
       num_envs=num_envs,

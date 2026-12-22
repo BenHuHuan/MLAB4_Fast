@@ -135,12 +135,79 @@ _ACTUATOR_SPECS = (
 
 # Real-hardware 29-DOF actuator effort limits (Nm) matching Xmimic_sdk3 deploy.json & sdk_a_scene.xml
 TIANGONG3_29DOF_HW_EFFORT_LIMITS: tuple[float, ...] = (
-  235.0, 235.0, 150.0, 400.0, 55.0, 55.0,
-  235.0, 235.0, 150.0, 400.0, 55.0, 55.0,
-  91.0, 91.0, 91.0,
-  90.0, 90.0, 50.0, 50.0, 40.0, 40.0, 40.0,
-  90.0, 90.0, 50.0, 50.0, 40.0, 40.0, 40.0,
+  235.0,
+  235.0,
+  150.0,
+  400.0,
+  55.0,
+  55.0,
+  235.0,
+  235.0,
+  150.0,
+  400.0,
+  55.0,
+  55.0,
+  91.0,
+  91.0,
+  91.0,
+  90.0,
+  90.0,
+  50.0,
+  50.0,
+  40.0,
+  40.0,
+  40.0,
+  90.0,
+  90.0,
+  50.0,
+  50.0,
+  40.0,
+  40.0,
+  40.0,
 )
+
+# Real-hardware calibrated 29-DOF torque-to-phase-current constants (Nm/A), empirically fitted
+# from 4 Tiangong 3 power_board telemetry runs (2026-12-22) and aligned 1:1 with Xmimic_sdk3
+# (`sdk_a_hardware.yaml::power_ct_scale`) and Stable_mimic (`tiangong3_to17_power_2700w_hw_aligned_v2.json`).
+TIANGONG3_29DOF_POWER_CT_SCALE: tuple[float, ...] = (
+  2.1,
+  2.1,
+  2.2,
+  3.5,
+  2.6,
+  2.6,
+  2.1,
+  2.1,
+  2.2,
+  3.5,
+  2.6,
+  2.6,
+  3.207,
+  2.38,
+  2.38,
+  3.207,
+  2.28,
+  2.4,
+  2.4,
+  3.35,
+  2.3,
+  2.3,
+  3.207,
+  2.28,
+  2.4,
+  2.4,
+  3.35,
+  2.3,
+  2.3,
+)
+
+# Real-hardware DC bus electrical power calibration constants (2026-12-22 Tiangong 3 BMS 50 ms redline).
+TIANGONG3_POWER_IDLE_W: float = 168.0
+TIANGONG3_POWER_EFFICIENCY: float = 0.85
+TIANGONG3_POWER_WINDING_R_NOMINAL: float = 0.10
+TIANGONG3_POWER_WINDING_R_DR_RANGE: tuple[float, float] = (0.08, 0.14)
+TIANGONG3_POWER_PEAK_W: float = 2700.0
+TIANGONG3_POWER_TORQUE_RATIO: float = 0.90
 
 # Hardware-aligned actuator specs (enforces real 91 Nm waist limits matching deploy.json)
 _ACTUATOR_SPECS_HW_WAIST = tuple(
@@ -178,14 +245,17 @@ def get_tiangong3_bfm_robot_cfg(
   *,
   use_capsule_collision: bool = True,
   hardware_waist_effort: bool = False,
+  effort_limit_scale: float = 1.0,
   xml_path: Path | None = None,
 ) -> EntityCfg:
   """Construct Tiangong 3 29-DOF EntityCfg with analytic capsule collisions enabled by default."""
+  if effort_limit_scale <= 0.0:
+    raise ValueError(f"effort_limit_scale must be positive; got {effort_limit_scale!r}")
   specs = _ACTUATOR_SPECS_HW_WAIST if hardware_waist_effort else _ACTUATOR_SPECS
   actuators = tuple(
     BuiltinPositionActuatorCfg(
       target_names_expr=tuple(patterns),
-      effort_limit=effort,
+      effort_limit=effort * float(effort_limit_scale),
       stiffness=kp,
       damping=kd,
       armature=armature,
