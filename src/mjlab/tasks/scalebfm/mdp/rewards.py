@@ -325,3 +325,105 @@ class ArmHipClearancePenalty:
     dist = torch.linalg.norm(pa - pb, dim=-1)
     viol = torch.clamp(self._margins - dist, min=0.0)
     return torch.sum(viol * viol, dim=-1)
+
+
+class WaistJointTrackingReward:
+  """Focused waist (yaw, roll, pitch) joint-space tracking reward to eliminate 2.5-3x gait over-swing.
+
+  Standard 14-body `global_body_rot` dilutes waist twist error by 1/14; this term directly rewards
+  matching `waist_yaw`, `waist_roll`, and `waist_pitch` to reference motion with a bounded exp kernel
+  (safe during heavy-box kneel pitch adaptation). 100% vectorized & CUDA-Graph-safe.
+  """
+
+  def __init__(self, cfg, env: ManagerBasedRlEnv):
+    self._command_name: str = cfg.params.get("command_name", "motion")
+    self._entity_name: str = cfg.params.get("entity_name", "robot")
+    self._std: float = float(cfg.params.get("std", 0.22))
+    axis_weights = cfg.params.get("axis_weights", (1.6, 1.3, 0.7))
+    asset = env.scene[self._entity_name]
+    jmap = {name: i for i, name in enumerate(asset.joint_names)}
+    self._waist_ids = torch.tensor(
+      [jmap["waist_yaw_joint"], jmap["waist_roll_joint"], jmap["waist_pitch_joint"]],
+      device=env.device,
+      dtype=torch.long,
+    )
+    w = torch.tensor(axis_weights, device=env.device, dtype=torch.float32)
+    self._axis_weights = (w / torch.sum(w)).unsqueeze(0)
+
+  def __call__(self, env: ManagerBasedRlEnv, **_kwargs) -> torch.Tensor:
+    cmd: BfmMotionCommand = env.command_manager.get_term(self._command_name)  # type: ignore[assignment]
+    err = cmd.robot_joint_pos[:, self._waist_ids] - cmd.joint_pos[:, self._waist_ids]
+    weighted_mse = torch.sum(self._axis_weights * (err * err), dim=-1)
+    return torch.exp(-weighted_mse / (self._std * self._std))
+
+
+class WaistSmoothnessPenalty:
+  """Waist-specific velocity, action-rate, and action-acceleration penalty (kills 18.9 Hz yaw ZOH chatter)."""
+
+  def __init__(self, cfg, env: ManagerBasedRlEnv):
+    self._entity_name: str = cfg.params.get("entity_name", "robot")
+    self._vel_scale: float = float(cfg.params.get("vel_scale", 0.02))
+    self._rate_scale: float = float(cfg.params.get("rate_scale", 1.0))
+    self._acc_scale: float = float(cfg.params.get("acc_scale", 0.35))
+    vel_weights = cfg.params.get("vel_weights", (2.0, 1.5, 0.6))
+    act_weights = cfg.params.get("act_weights", (2.5, 2.0, 1.0))
+    asset = env.scene[self._entity_name]
+    jmap = {name: i for i, name in enumerate(asset.joint_names)}
+    self._waist_ids = torch.tensor(
+      [jmap["waist_yaw_joint"], jmap["waist_roll_joint"], jmap["waist_pitch_joint"]],
+      device=env.device,
+      dtype=torch.long,
+    )
+    self._vel_w = torch.tensor(vel_weights, device=env.device, dtype=torch.float32).unsqueeze(0)
+    self._act_w = torch.tensor(act_weights, device=env.device, dtype=torch.float32).unsqueeze(0)
+
+  def __call__(self, env: ManagerBasedRlEnv, **_kwargs) -> torch.Tensor:
+    asset = env.scene[self._entity_name]
+    qd = asset.data.joint_vel[:, self._waist_ids]
+    vel_pen = torch.sum(self._vel_w * (qd * qd), dim=-1)
+
+    a0 = env.action_manager.action[:, self._waist_ids]
+    a1 = env.action_manager.prev_action[:, self._waist_ids]
+    a2 = env.action_manager.prev_prev_action[:, self._waist_ids]
+    da = a0 - a1
+    dda = a0 - 2.0 * a1 + a2
+    rate_pen = torch.sum(self._act_w * (da * da), dim=-1)
+    acc_pen = torch.sum(self._act_w * (dda * dda), dim=-1)
+    return self._vel_scale * vel_pen + self._rate_scale * rate_pen + self._acc_scale * acc_pen
+
+
+class BimanualPinchConsistencyReward:
+  """Preserves exact inter-wrist spacing and 3D relative vector for handleless bimanual pinch-carrying.
+
+  Independent per-wrist world-space tracking allows +/-3 cm opposite errors to open the grip by 6 cm
+  during stepping/turning (instantly dropping friction pinch force to 0). This term directly tracks
+  both scalar inter-wrist distance `||p_L - p_R||` and full 3D relative vector `(p_L - p_R)`, with
+  smoothly boosted gain whenever the two hands are within bimanual manipulation range (<0.65 m).
+  """
+
+  def __init__(self, cfg, env: ManagerBasedRlEnv):
+    self._command_name: str = cfg.params.get("command_name", "motion")
+    self._width_std: float = float(cfg.params.get("width_std", 0.06))
+    self._vec_std: float = float(cfg.params.get("vec_std", 0.10))
+    self._close_thresh: float = float(cfg.params.get("close_thresh_m", 0.65))
+    self._far_weight: float = float(cfg.params.get("far_weight", 0.40))
+    cmd: BfmMotionCommand = env.command_manager.get_term(self._command_name)  # type: ignore[assignment]
+    bnames = list(cmd.cfg.body_names)
+    self._l_idx = bnames.index("wrist_roll_l_link")
+    self._r_idx = bnames.index("wrist_roll_r_link")
+
+  def __call__(self, env: ManagerBasedRlEnv, **_kwargs) -> torch.Tensor:
+    cmd: BfmMotionCommand = env.command_manager.get_term(self._command_name)  # type: ignore[assignment]
+    d_ref = cmd.body_pos_w[:, self._l_idx] - cmd.body_pos_w[:, self._r_idx]
+    d_rob = cmd.robot_body_pos_w[:, self._l_idx] - cmd.robot_body_pos_w[:, self._r_idx]
+    w_ref = torch.linalg.norm(d_ref, dim=-1)
+    w_rob = torch.linalg.norm(d_rob, dim=-1)
+    dw = w_rob - w_ref
+    dv2 = torch.sum(torch.square(d_rob - d_ref), dim=-1)
+    # Smooth proximity gate: 1.0 when hands <= close_thresh_m, ramping smoothly to far_weight beyond
+    prox = torch.clamp((self._close_thresh + 0.15 - w_ref) / 0.15, min=0.0, max=1.0)
+    gate = self._far_weight + (1.0 - self._far_weight) * prox
+    return gate * torch.exp(
+      -(dw * dw) / (self._width_std * self._width_std)
+      - 0.5 * dv2 / (self._vec_std * self._vec_std)
+    )

@@ -52,7 +52,7 @@ def make_tiangong3_scalebfm_env_cfg(
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto",
   gpu_cache_max_bytes: int | None = None,
   motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
-  preset: Literal["v7", "v8_sys0", "v85_heft"] = "v7",
+  preset: Literal["v7", "v8_sys0", "v85_heft", "v10_sys0"] = "v7",
   power_limit_w: float | None = None,
   power_torque_ratio: float = TIANGONG3_POWER_TORQUE_RATIO,
 ) -> ManagerBasedRlEnvCfg:
@@ -69,6 +69,10 @@ def make_tiangong3_scalebfm_env_cfg(
       - ``"v85_heft"``: Everything in ``"v8_sys0"`` plus HEFT-inspired Windowed End-Effector
         Payload Curriculum (mid-episode 2-16 kg symmetric two-hand box pickup/carry/release
         and 1.5-10 kg asymmetric wrist wrenches with smooth ramp & WPC tilt guard).
+      - ``"v10_sys0"``: Everything in ``"v85_heft"`` plus damped waist PD gains
+        (yaw 220/12, roll/pitch 250/14 @ 91 Nm), focused waist yaw/roll tracking &
+        smoothness penalties, bimanual inter-wrist pinch consistency reward, and
+        tightened arm-hip clearance (0.168 m) — zero forgetting of kneel/walk/HEFT/8-mode teleop.
     power_limit_w:
       - ``None`` (default): Disabled; 100% backward compatible with existing presets.
       - Positive float (e.g. ``2700.0``): Opt-in hardware-calibrated Tiangong 3 whole-body
@@ -80,8 +84,9 @@ def make_tiangong3_scalebfm_env_cfg(
       - Per-joint actuator & PD pre-torque limit scale when ``power_limit_w`` is enabled
         (default ``0.90``, matching onboard `torque_limit_scale: 0.9` on `Xmimic_sdk3`).
   """
-  is_v8 = preset in ("v8_sys0", "v85_heft")
-  is_heft = preset == "v85_heft"
+  is_v8 = preset in ("v8_sys0", "v85_heft", "v10_sys0")
+  is_heft = preset in ("v85_heft", "v10_sys0")
+  is_v10 = preset == "v10_sys0"
   obs_delay_max = 2 if (is_v8 and not play) else 0
   obs_delay_hold = 0.85 if (is_v8 and not play) else 0.0
   actor_future_idx = (0, 1, 2, 3, 4, -1)
@@ -398,7 +403,7 @@ def make_tiangong3_scalebfm_env_cfg(
       mode="startup",
       func=dr.pd_gains,
       params={
-        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
         "kp_range": (0.50, 1.35),
         "kd_range": (0.50, 1.35),
         "operation": "scale",
@@ -408,7 +413,7 @@ def make_tiangong3_scalebfm_env_cfg(
       mode="startup",
       func=dr.effort_limits,
       params={
-        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
         "effort_limit_range": (0.80, 1.00),
         "operation": "scale",
       },
@@ -429,6 +434,7 @@ def make_tiangong3_scalebfm_env_cfg(
         "ramp_s": 0.30,
         "horiz_sway_n_at_12kg": 12.0,
         "wrist_torque_nm_at_12kg": 3.5,
+        "tilt_gate_deg_range": (28.0, 48.0),
       },
     )
   if power_limit_w is not None:
@@ -509,8 +515,46 @@ def make_tiangong3_scalebfm_env_cfg(
     )
     rewards["arm_hip_clearance"] = RewardTermCfg(
       func=mdp.ArmHipClearancePenalty,
-      weight=-2.5,
-      params={"entity_name": "robot", "hip_margin_m": 0.145, "knee_margin_m": 0.135},
+      weight=-7.0 if is_v10 else (-6.0 if is_heft else -2.5),
+      params={
+        "entity_name": "robot",
+        "hip_margin_m": 0.168 if is_v10 else (0.160 if is_heft else 0.145),
+        "knee_margin_m": 0.145 if is_heft else 0.135,
+      },
+    )
+  if is_v10:
+    rewards["waist_joint_tracking"] = RewardTermCfg(
+      func=mdp.WaistJointTrackingReward,
+      weight=0.80,
+      params={
+        "command_name": "motion",
+        "entity_name": "robot",
+        "std": 0.22,
+        "axis_weights": (1.6, 1.3, 0.7),
+      },
+    )
+    rewards["waist_smoothness"] = RewardTermCfg(
+      func=mdp.WaistSmoothnessPenalty,
+      weight=-0.15,
+      params={
+        "entity_name": "robot",
+        "vel_scale": 0.02,
+        "rate_scale": 1.0,
+        "acc_scale": 0.35,
+        "vel_weights": (2.0, 1.5, 0.6),
+        "act_weights": (2.5, 2.0, 1.0),
+      },
+    )
+    rewards["bimanual_pinch_consistency"] = RewardTermCfg(
+      func=mdp.BimanualPinchConsistencyReward,
+      weight=0.55,
+      params={
+        "command_name": "motion",
+        "width_std": 0.06,
+        "vec_std": 0.10,
+        "close_thresh_m": 0.65,
+        "far_weight": 0.40,
+      },
     )
   if power_limit_w is not None:
     rewards["total_power_limit_margin"] = RewardTermCfg(
@@ -552,6 +596,7 @@ def make_tiangong3_scalebfm_env_cfg(
           effort_limit_scale=float(power_torque_ratio)
           if power_limit_w is not None
           else 1.0,
+          waist_pd_preset="v10_damped" if is_v10 else "default",
         )
       },
       num_envs=num_envs,
