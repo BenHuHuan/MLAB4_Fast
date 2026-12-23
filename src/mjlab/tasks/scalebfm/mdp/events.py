@@ -24,6 +24,8 @@ class WindowedEndEffectorPayload:
   inside ``MLAB4_Fast`` ``EnvFullStepGraph`` CUDA Graph capture.
   """
 
+  _cuda_graph_safe: bool = True
+
   def __init__(self, cfg, env: ManagerBasedRlEnv):
     self._entity_name: str = cfg.params.get("entity_name", "robot")
     self._asset: Entity = env.scene[self._entity_name]
@@ -37,17 +39,33 @@ class WindowedEndEffectorPayload:
     if len(resolved) != 2:
       # Fallback to wrist_roll links if tcp links are absent
       resolved = [bmap["wrist_roll_l_link"], bmap["wrist_roll_r_link"]]
-    self._body_ids: list[int] = resolved
+    # Pre-allocate device tensor (never Python list[int]) for zero-H2D CUDA Graph capture!
+    self._body_ids: torch.Tensor = torch.tensor(
+      resolved, dtype=torch.long, device=self._device
+    )
 
     self._p_unloaded: float = float(cfg.params.get("p_unloaded", 0.25))
     self._p_symmetric: float = float(cfg.params.get("p_symmetric", 0.55))
-    self._sym_box_kg_range: tuple[float, float] = tuple(cfg.params.get("sym_box_kg_range", (2.0, 16.0)))
-    self._asym_box_kg_range: tuple[float, float] = tuple(cfg.params.get("asym_box_kg_range", (1.5, 10.0)))
-    self._onset_s_range: tuple[float, float] = tuple(cfg.params.get("onset_s_range", (0.5, 4.0)))
-    self._duration_s_range: tuple[float, float] = tuple(cfg.params.get("duration_s_range", (2.5, 6.5)))
+    self._immediate_prob: float = float(cfg.params.get("immediate_prob", 0.45))
+    self._sym_box_kg_range: tuple[float, float] = tuple(
+      cfg.params.get("sym_box_kg_range", (2.0, 16.0))
+    )
+    self._asym_box_kg_range: tuple[float, float] = tuple(
+      cfg.params.get("asym_box_kg_range", (1.5, 10.0))
+    )
+    self._onset_s_range: tuple[float, float] = tuple(
+      cfg.params.get("onset_s_range", (0.5, 4.0))
+    )
+    self._duration_s_range: tuple[float, float] = tuple(
+      cfg.params.get("duration_s_range", (2.5, 6.5))
+    )
     self._ramp_s: float = max(float(cfg.params.get("ramp_s", 0.30)), self._dt)
-    self._horiz_sway_n_at_12kg: float = float(cfg.params.get("horiz_sway_n_at_12kg", 12.0))
-    self._wrist_torque_nm_at_12kg: float = float(cfg.params.get("wrist_torque_nm_at_12kg", 3.5))
+    self._horiz_sway_n_at_12kg: float = float(
+      cfg.params.get("horiz_sway_n_at_12kg", 12.0)
+    )
+    self._wrist_torque_nm_at_12kg: float = float(
+      cfg.params.get("wrist_torque_nm_at_12kg", 3.5)
+    )
     tilt_lo_deg, tilt_hi_deg = cfg.params.get("tilt_gate_deg_range", (28.0, 48.0))
     self._tilt_cos_hi: float = math.cos(math.radians(float(tilt_lo_deg)))
     self._tilt_cos_lo: float = math.cos(math.radians(float(tilt_hi_deg)))
@@ -77,7 +95,9 @@ class WindowedEndEffectorPayload:
     lo_a, hi_a = self._asym_box_kg_range
     m_sym = lo_s + (hi_s - lo_s) * torch.rand(N, device=dev)
     m_asym = lo_a + (hi_a - lo_a) * torch.rand(N, device=dev)
-    m_total = torch.where(is_sym, m_sym, torch.where(is_asym, m_asym, torch.zeros_like(m_sym)))
+    m_total = torch.where(
+      is_sym, m_sym, torch.where(is_asym, m_asym, torch.zeros_like(m_sym))
+    )
 
     # Symmetric: ~50/50 split (with +-10% hand jitter); Asymmetric: 0..100% split
     frac_sym = 0.40 + 0.20 * torch.rand(N, device=dev)
@@ -102,11 +122,15 @@ class WindowedEndEffectorPayload:
     tz = torch.zeros((N, 2, 1), device=dev)
     new_t = torch.cat((txy, tz), dim=-1)  # [N, 2, 3]
 
-    # Half of loaded episodes start already carrying (t_on = 0), half pick up mid-episode!
-    immediate = torch.rand(N, device=dev) < 0.45
+    # Fraction of loaded episodes start already carrying (t_on = 0), rest pick up mid-episode
+    immediate = torch.rand(N, device=dev) < self._immediate_prob
     on_lo, on_hi = self._onset_s_range
     dur_lo, dur_hi = self._duration_s_range
-    new_on = torch.where(immediate, torch.zeros(N, device=dev), on_lo + (on_hi - on_lo) * torch.rand(N, device=dev))
+    new_on = torch.where(
+      immediate,
+      torch.zeros(N, device=dev),
+      on_lo + (on_hi - on_lo) * torch.rand(N, device=dev),
+    )
     new_dur = dur_lo + (dur_hi - dur_lo) * torch.rand(N, device=dev)
     new_off = new_on + new_dur
     new_cycle = new_off + 0.8 + 1.5 * torch.rand(N, device=dev)
@@ -120,7 +144,9 @@ class WindowedEndEffectorPayload:
     self._target_f.copy_(torch.where(m3, new_f, self._target_f))
     self._target_t.copy_(torch.where(m3, new_t, self._target_t))
 
-  def __call__(self, env: ManagerBasedRlEnv, env_ids: torch.Tensor | None = None, **_kwargs) -> None:
+  def __call__(
+    self, env: ManagerBasedRlEnv, env_ids: torch.Tensor | None = None, **_kwargs
+  ) -> None:
     del env_ids
     # Branchless reset / cycle detection
     need_resample = (env.episode_length_buf <= 1) | (self._timer >= self._t_cycle)
