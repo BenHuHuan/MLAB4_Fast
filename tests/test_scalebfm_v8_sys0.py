@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 
+from mjlab.actuator import BuiltinPositionActuatorCfg
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
   TIANGONG3_29DOF_JOINT_NAMES,
@@ -38,7 +39,10 @@ def test_parallel_ankle_jacobian_torch_matches_analytic_reference() -> None:
     pytest.skip("Xmimic_sdk3 reference parallel_ankle module not available on this host")
   if str(sdk_dir) not in sys.path:
     sys.path.insert(0, str(sdk_dir))
-  from common.parallel_ankle import compute_ankle_jacobian_2x2, guard_ankle_diamond
+  from common.parallel_ankle import (  # type: ignore[import-not-found]
+    compute_ankle_jacobian_2x2,
+    guard_ankle_diamond,
+  )
 
   rng = np.random.default_rng(7)
   n = 128
@@ -86,8 +90,19 @@ def test_parallel_ankle_jacobian_torch_matches_analytic_reference() -> None:
 def test_v8_sys0_waist_effort_config_alignment() -> None:
   cfg_v7 = get_tiangong3_bfm_robot_cfg(hardware_waist_effort=False)
   cfg_v8 = get_tiangong3_bfm_robot_cfg(hardware_waist_effort=True)
-  v7_waist = [a.effort_limit for a in cfg_v7.articulation.actuators if any("waist_" in p for p in a.target_names_expr)]
-  v8_waist = [a.effort_limit for a in cfg_v8.articulation.actuators if any("waist_" in p for p in a.target_names_expr)]
+  assert cfg_v7.articulation is not None and cfg_v8.articulation is not None
+  v7_waist = [
+    a.effort_limit
+    for a in cfg_v7.articulation.actuators
+    if isinstance(a, BuiltinPositionActuatorCfg)
+    and any("waist_" in p for p in a.target_names_expr)
+  ]
+  v8_waist = [
+    a.effort_limit
+    for a in cfg_v8.articulation.actuators
+    if isinstance(a, BuiltinPositionActuatorCfg)
+    and any("waist_" in p for p in a.target_names_expr)
+  ]
   assert v7_waist == [200.0, 150.0]
   assert v8_waist == [91.0, 91.0]
 
@@ -139,6 +154,10 @@ def test_v8_sys0_env_cuda_graph_and_ppo_step(tmp_path: Path, monkeypatch) -> Non
   try:
     obs, _ = env.reset()
     # Exact tensor shape parity with v7 / model_28000.pt / Xmimic_sdk3 deploy.json!
+    assert isinstance(obs["policy"], torch.Tensor)
+    assert isinstance(obs["policy_task"], torch.Tensor)
+    assert isinstance(obs["action"], torch.Tensor)
+    assert isinstance(obs["mode"], torch.Tensor)
     assert obs["policy"].shape == (32, 3, 64)
     assert obs["policy_task"].shape == (32, 6, 14 * 18 + 1)
     assert obs["action"].shape == (32, 3, 29)
@@ -230,11 +249,27 @@ def test_v85_heft_cuda_graph_and_payload_wrench(tmp_path: Path, monkeypatch) -> 
 
 def test_v10_sys0_waist_pd_and_config_preservation() -> None:
   """Verify v10_sys0 updates waist PD gains cleanly while preserving all v85_heft/v8_sys0 DR & rewards."""
-  cfg_v10_robot = get_tiangong3_bfm_robot_cfg(hardware_waist_effort=True, waist_pd_preset="v10_damped")
-  waist_acts = [a for a in cfg_v10_robot.articulation.actuators if any("waist_" in p for p in a.target_names_expr)]
+  cfg_v10_robot = get_tiangong3_bfm_robot_cfg(
+    hardware_waist_effort=True, waist_pd_preset="v10_damped"
+  )
+  assert cfg_v10_robot.articulation is not None
+  waist_acts = [
+    a
+    for a in cfg_v10_robot.articulation.actuators
+    if isinstance(a, BuiltinPositionActuatorCfg)
+    and any("waist_" in p for p in a.target_names_expr)
+  ]
   assert len(waist_acts) == 2
-  assert (waist_acts[0].effort_limit, waist_acts[0].stiffness, waist_acts[0].damping) == (91.0, 220.0, 12.0)
-  assert (waist_acts[1].effort_limit, waist_acts[1].stiffness, waist_acts[1].damping) == (91.0, 250.0, 14.0)
+  assert (
+    waist_acts[0].effort_limit,
+    waist_acts[0].stiffness,
+    waist_acts[0].damping,
+  ) == (91.0, 220.0, 12.0)
+  assert (
+    waist_acts[1].effort_limit,
+    waist_acts[1].stiffness,
+    waist_acts[1].damping,
+  ) == (91.0, 250.0, 14.0)
 
 
 @pytest.mark.skipif(
@@ -286,6 +321,8 @@ def test_v10_sys0_waist_bimanual_cuda_graph(tmp_path: Path, monkeypatch) -> None
   env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
   try:
     obs, _ = env.reset()
+    assert isinstance(obs["policy"], torch.Tensor)
+    assert isinstance(obs["policy_task"], torch.Tensor)
     assert obs["policy"].shape == (32, 3, 64)
     assert obs["policy_task"].shape == (32, 6, 14 * 18 + 1)
     runner = ScaleBfmRunner(

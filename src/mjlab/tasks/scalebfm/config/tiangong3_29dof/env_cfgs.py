@@ -403,7 +403,7 @@ def make_tiangong3_scalebfm_env_cfg(
       mode="startup",
       func=dr.pd_gains,
       params={
-        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
         "kp_range": (0.50, 1.35),
         "kd_range": (0.50, 1.35),
         "operation": "scale",
@@ -413,7 +413,7 @@ def make_tiangong3_scalebfm_env_cfg(
       mode="startup",
       func=dr.effort_limits,
       params={
-        "asset_cfg": SceneEntityCfg("robot", actuator_names=(".*",)),
+        "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
         "effort_limit_range": (0.80, 1.00),
         "operation": "scale",
       },
