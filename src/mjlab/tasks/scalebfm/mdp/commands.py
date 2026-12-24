@@ -128,6 +128,9 @@ class BfmMotionCommandCfg(CommandTermCfg):
   adaptive_sampling: bool = True
   adaptive_alpha: float = 0.2
   fixed_mode_index: int | None = None
+  # Optional mode indices to exclude from random training sampling while keeping
+  # the full mode_table index layout intact for checkpoint / ONNX compatibility.
+  excluded_mode_indices: tuple[int, ...] = ()
   # L1: GPU-resident motion bank cache ("auto" uses GPU cache on CUDA with CPU memmap fallback).
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto"
   motion_bank_dtype: MotionBankStorageDtype = "auto"
@@ -252,6 +255,16 @@ class BfmMotionCommand(CommandTerm):
           f"Link {name} in mode {mode_name} missing from body_names"
         )
         self._mode_table[mode_idx, cfg.body_names.index(name)] = 1.0
+
+    excluded = {int(i) for i in cfg.excluded_mode_indices}
+    sampleable = [i for i in range(len(cfg.mode_candidates)) if i not in excluded]
+    if not sampleable:
+      raise ValueError(
+        f"excluded_mode_indices={cfg.excluded_mode_indices} leaves no sampleable modes"
+      )
+    self._sampleable_mode_ids = torch.tensor(
+      sampleable, device=self.device, dtype=torch.long
+    )
 
     self._mode_ids = torch.zeros(self.num_envs, device=self.device, dtype=torch.long)
     self._mode = torch.ones(
@@ -391,13 +404,14 @@ class BfmMotionCommand(CommandTerm):
         dtype=torch.long,
       )
     else:
-      mode_ids = torch.randint(
+      pick = torch.randint(
         0,
-        self._mode_table.shape[0],
+        self._sampleable_mode_ids.shape[0],
         (len(env_ids),),
         device=self.device,
         dtype=torch.long,
       )
+      mode_ids = self._sampleable_mode_ids[pick]
     self._mode_ids[env_ids] = mode_ids
     self._mode[env_ids] = self._mode_table[mode_ids]
 
@@ -405,13 +419,14 @@ class BfmMotionCommand(CommandTerm):
     if self.cfg.fixed_mode_index is not None:
       new_ids = torch.full_like(self._mode_ids, self.cfg.fixed_mode_index)
     else:
-      new_ids = torch.randint(
+      pick = torch.randint(
         0,
-        self._mode_table.shape[0],
+        self._sampleable_mode_ids.shape[0],
         (self.num_envs,),
         device=self.device,
         dtype=torch.long,
       )
+      new_ids = self._sampleable_mode_ids[pick]
     torch.where(mask, new_ids, self._mode_ids, out=self._mode_ids)
     self._mode.copy_(self._mode_table[self._mode_ids])
 

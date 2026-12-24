@@ -364,6 +364,7 @@ def make_tiangong3_scalebfm_env_cfg(
       anchor_body_name="pelvis",
       body_names=TIANGONG3_29DOF_BODY_NAMES,
       mode_candidates=TIANGONG3_29DOF_MODE_CANDIDATES,
+      excluded_mode_indices=(4,),  # Disable unused VR-5 (mode 4); keep 8-row index layout for ONNX parity
       velocity_range=VELOCITY_RANGE,
       motion_bank_mode=motion_bank_mode,
       gpu_cache_max_bytes=gpu_cache_max_bytes,

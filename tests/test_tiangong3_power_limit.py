@@ -416,6 +416,8 @@ def test_power_limit_env_cuda_graph_dr_and_ppo_step(
 def test_v11_power_safe_preset_and_per_branch_projection() -> None:
   """Verify v11_power_safe config wiring, full-tilt dumbbell payload, and single-leg branch clamp."""
   cfg = make_tiangong3_scalebfm_env_cfg(num_envs=16, preset="v11_power_safe")
+  assert cfg.commands["motion"].excluded_mode_indices == (4,)
+  assert len(cfg.commands["motion"].mode_candidates) == 8
   act_cfg = cfg.actions["joint_pos"]
   assert isinstance(act_cfg, PowerLimitedJointPositionActionCfg)
   assert act_cfg.peak_power_w == TIANGONG3_POWER_PEAK_W
@@ -553,6 +555,11 @@ def test_v11_power_safe_cuda_graph_and_ppo_step(tmp_path: Path, monkeypatch) -> 
     ok_graph, reason = EnvFullStepGraph.is_supported(env)
     assert ok_graph, f"v11_power_safe broke EnvFullStepGraph compatibility: {reason}"
     env.reset()
+    cmd = env.command_manager.get_term("motion")
+    assert cmd._mode_table.shape[0] == 8
+    for _ in range(16):
+      cmd._resample_modes_masked(torch.ones(32, device="cuda:0", dtype=torch.bool))
+      assert int((cmd._mode_ids == 4).sum().item()) == 0, "Disabled VR-5 (mode 4) must never be sampled!"
     act = env.action_manager.get_term("joint_pos")
     assert isinstance(act, PowerLimitedJointPositionAction)
     assert act.substep_branch_ratio.shape == (32, 5, 4)
