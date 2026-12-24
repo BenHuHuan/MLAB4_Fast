@@ -209,6 +209,31 @@ TIANGONG3_POWER_WINDING_R_DR_RANGE: tuple[float, float] = (0.08, 0.14)
 TIANGONG3_POWER_PEAK_W: float = 2700.0
 TIANGONG3_POWER_TORQUE_RATIO: float = 0.90
 
+# v11_power_safe hardware-calibrated constants (aligned 1:1 with Xmimic_sdk3 PR #26/#31 & live
+# Tiangong 3 EVT2 power_board FW 00.25 telemetry: R=0.12 ohm, bus sag ~48 V, single-leg 45 A switch).
+TIANGONG3_V11_WINDING_R_NOMINAL: float = 0.12
+TIANGONG3_V11_WINDING_R_DR_RANGE: tuple[float, float] = (0.10, 0.16)
+TIANGONG3_V11_POWER_TORQUE_RATIO: float = 0.95
+TIANGONG3_POWER_BUS_VOLT_MIN_NOMINAL: float = 48.0
+TIANGONG3_POWER_BRANCH_GROUPS: dict[str, tuple[str, ...]] = {
+  "left_leg": TIANGONG3_29DOF_JOINT_NAMES[0:6],
+  "right_leg": TIANGONG3_29DOF_JOINT_NAMES[6:12],
+  "waist": TIANGONG3_29DOF_JOINT_NAMES[12:15],
+  "left_arm": TIANGONG3_29DOF_JOINT_NAMES[15:22],
+  "right_arm": TIANGONG3_29DOF_JOINT_NAMES[22:29],
+}
+# Conservative per-branch DC bus current limits (A) @ 48 V:
+# - Legs: 38.0 A hard (soft 85% = 32.3 A) keeps single-leg bursts safely below Run 1's 45.15 A peak
+#   while preserving zero interior distortion during 1.54 m/s 10 kg fast walk (~28.7 A max/leg).
+# - Waist / Arms: 22.0 A / 18.0 A protects chest power-board switches against heavy-dumbbell transients.
+TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A: dict[str, float] = {
+  "left_leg": 38.0,
+  "right_leg": 38.0,
+  "waist": 22.0,
+  "left_arm": 18.0,
+  "right_arm": 18.0,
+}
+
 # Hardware-aligned actuator specs (enforces real 91 Nm waist limits matching deploy.json)
 _ACTUATOR_SPECS_HW_WAIST = tuple(
   (patterns, 91.0 if any("waist_" in p for p in patterns) else eff, kp, kd, arm, scale)

@@ -21,8 +21,15 @@ from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
   TIANGONG3_29DOF_ACTION_SCALE,
   TIANGONG3_29DOF_BODY_NAMES,
   TIANGONG3_29DOF_MODE_CANDIDATES,
+  TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A,
+  TIANGONG3_POWER_BUS_VOLT_MIN_NOMINAL,
+  TIANGONG3_POWER_PEAK_W,
   TIANGONG3_POWER_TORQUE_RATIO,
   TIANGONG3_POWER_WINDING_R_DR_RANGE,
+  TIANGONG3_POWER_WINDING_R_NOMINAL,
+  TIANGONG3_V11_POWER_TORQUE_RATIO,
+  TIANGONG3_V11_WINDING_R_DR_RANGE,
+  TIANGONG3_V11_WINDING_R_NOMINAL,
   get_tiangong3_bfm_robot_cfg,
 )
 from mjlab.terrains import TerrainEntityCfg
@@ -52,9 +59,10 @@ def make_tiangong3_scalebfm_env_cfg(
   motion_bank_mode: Literal["auto", "gpu_cache", "cpu_memmap"] = "auto",
   gpu_cache_max_bytes: int | None = None,
   motion_bank_dtype: Literal["auto", "hybrid_fp16", "fp32"] = "auto",
-  preset: Literal["v7", "v8_sys0", "v85_heft", "v10_sys0"] = "v7",
+  preset: Literal["v7", "v8_sys0", "v85_heft", "v10_sys0", "v11_power_safe"] = "v7",
   power_limit_w: float | None = None,
-  power_torque_ratio: float = TIANGONG3_POWER_TORQUE_RATIO,
+  power_torque_ratio: float | None = None,
+  branch_current_limits_a: dict[str, float] | None = None,
 ) -> ManagerBasedRlEnvCfg:
   """Create 1:1 ScaleBFM tracking environment for Tiangong 3 (29-DOF) on MuJoCo 4.0.
 
@@ -84,9 +92,32 @@ def make_tiangong3_scalebfm_env_cfg(
       - Per-joint actuator & PD pre-torque limit scale when ``power_limit_w`` is enabled
         (default ``0.90``, matching onboard `torque_limit_scale: 0.9` on `Xmimic_sdk3`).
   """
-  is_v8 = preset in ("v8_sys0", "v85_heft", "v10_sys0")
-  is_heft = preset in ("v85_heft", "v10_sys0")
-  is_v10 = preset == "v10_sys0"
+  is_v8 = preset in ("v8_sys0", "v85_heft", "v10_sys0", "v11_power_safe")
+  is_heft = preset in ("v85_heft", "v10_sys0", "v11_power_safe")
+  is_v10 = preset in ("v10_sys0", "v11_power_safe")
+  is_v11 = preset == "v11_power_safe"
+
+  effective_power_limit_w: float | None = (
+    float(power_limit_w)
+    if power_limit_w is not None
+    else (TIANGONG3_POWER_PEAK_W if is_v11 else None)
+  )
+  effective_power_torque_ratio: float = (
+    float(power_torque_ratio)
+    if power_torque_ratio is not None
+    else (TIANGONG3_V11_POWER_TORQUE_RATIO if is_v11 else TIANGONG3_POWER_TORQUE_RATIO)
+  )
+  effective_branch_limits: dict[str, float] | None = (
+    dict(branch_current_limits_a)
+    if branch_current_limits_a is not None
+    else (dict(TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A) if is_v11 else None)
+  )
+  effective_winding_r: float = (
+    TIANGONG3_V11_WINDING_R_NOMINAL if is_v11 else TIANGONG3_POWER_WINDING_R_NOMINAL
+  )
+  effective_winding_r_dr: tuple[float, float] = (
+    TIANGONG3_V11_WINDING_R_DR_RANGE if is_v11 else TIANGONG3_POWER_WINDING_R_DR_RANGE
+  )
   obs_delay_max = 2 if (is_v8 and not play) else 0
   obs_delay_hold = 0.85 if (is_v8 and not play) else 0.0
   actor_future_idx = (0, 1, 2, 3, 4, -1)
@@ -300,15 +331,18 @@ def make_tiangong3_scalebfm_env_cfg(
     ),
   }
 
-  if power_limit_w is not None:
+  if effective_power_limit_w is not None:
     actions: dict[str, ActionTermCfg] = {
       "joint_pos": mdp.PowerLimitedJointPositionActionCfg(
         entity_name="robot",
         actuator_names=(".*",),
         scale=TIANGONG3_29DOF_ACTION_SCALE,
         use_default_offset=True,
-        peak_power_w=float(power_limit_w),
-        torque_limit_ratio=float(power_torque_ratio),
+        peak_power_w=effective_power_limit_w,
+        winding_resistance_ohm=effective_winding_r,
+        torque_limit_ratio=effective_power_torque_ratio,
+        branch_current_limits_a=effective_branch_limits,
+        bus_voltage_v=TIANGONG3_POWER_BUS_VOLT_MIN_NOMINAL,
       )
     }
   else:
@@ -379,7 +413,8 @@ def make_tiangong3_scalebfm_env_cfg(
           "robot", body_names=("wrist_roll_l_link", "wrist_roll_r_link")
         ),
         "operation": "add",
-        "ranges": (0.0, 2.5) if is_v8 else (0.0, 1.0),
+        # v11_power_safe: cap stacked inertial hand mass to 1.0 kg/hand alongside full-tilt 2-16 kg HEFT wrenches.
+        "ranges": (0.0, 1.0) if (is_v11 or not is_v8) else (0.0, 2.5),
       },
     ),
     "push_robot": EventTermCfg(
@@ -396,7 +431,8 @@ def make_tiangong3_scalebfm_env_cfg(
       params={
         "asset_cfg": SceneEntityCfg("robot", body_names=("waist_pitch_link",)),
         "operation": "add",
-        "ranges": (0.0, 15.0),
+        # v11_power_safe: cap stacked torso mass to 6 kg so torso+hands+16kg dumbbells stays physically liftable under 2.7kW/38A.
+        "ranges": (0.0, 6.0) if is_v11 else (0.0, 15.0),
       },
     )
     events["pd_gains"] = EventTermCfg(
@@ -404,8 +440,9 @@ def make_tiangong3_scalebfm_env_cfg(
       func=dr.pd_gains,
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
-        "kp_range": (0.50, 1.35),
-        "kd_range": (0.50, 1.35),
+        # v11_power_safe: cap upper PD DR to 1.20x so 50ms executed copper loss (kp^2) isn't artificially inflated 1.82x.
+        "kp_range": (0.55, 1.20) if is_v11 else (0.50, 1.35),
+        "kd_range": (0.55, 1.20) if is_v11 else (0.50, 1.35),
         "operation": "scale",
       },
     )
@@ -414,7 +451,10 @@ def make_tiangong3_scalebfm_env_cfg(
       func=dr.effort_limits,
       params={
         "asset_cfg": SceneEntityCfg("robot", actuator_names=[".*"]),
-        "effort_limit_range": (0.80, 1.00),
+        # Avoid double-derating below 0.80x when effort_limit_scale=0.95 is already active (0.95 * 0.85 = 0.8075x).
+        "effort_limit_range": (
+          (0.85, 1.00) if effective_power_limit_w is not None else (0.80, 1.00)
+        ),
         "operation": "scale",
       },
     )
@@ -425,25 +465,27 @@ def make_tiangong3_scalebfm_env_cfg(
       params={
         "entity_name": "robot",
         "body_names": ("left_tcp_link", "right_tcp_link"),
-        "p_unloaded": 0.25,
-        "p_symmetric": 0.55,
+        "p_unloaded": 0.20 if is_v11 else 0.25,
+        "p_symmetric": 0.60 if is_v11 else 0.55,
+        "immediate_prob": 0.60 if is_v11 else 0.45,
         "sym_box_kg_range": (2.0, 16.0),
         "asym_box_kg_range": (1.5, 10.0),
         "onset_s_range": (0.5, 4.0),
         "duration_s_range": (2.5, 6.5),
         "ramp_s": 0.30,
-        "horiz_sway_n_at_12kg": 12.0,
-        "wrist_torque_nm_at_12kg": 3.5,
-        "tilt_gate_deg_range": (28.0, 48.0),
+        "horiz_sway_n_at_12kg": 14.0 if is_v11 else 12.0,
+        "wrist_torque_nm_at_12kg": 4.0 if is_v11 else 3.5,
+        # v11_power_safe: keep 100% dumbbell load through double-knee kneel pitches (up to 68 deg).
+        "tilt_gate_deg_range": (68.0, 82.0) if is_v11 else (28.0, 48.0),
       },
     )
-  if power_limit_w is not None:
+  if effective_power_limit_w is not None:
     events["hardware_safety_power_dr"] = EventTermCfg(
       mode="reset",
       func=mdp.randomize_power_limit_params,
       params={
         "action_name": "joint_pos",
-        "winding_r_range": TIANGONG3_POWER_WINDING_R_DR_RANGE,
+        "winding_r_range": effective_winding_r_dr,
       },
     )
   if play:
@@ -556,25 +598,61 @@ def make_tiangong3_scalebfm_env_cfg(
         "far_weight": 0.40,
       },
     )
-  if power_limit_w is not None:
+  if effective_power_limit_w is not None:
+    # v11_power_safe: calibrated barrier scale (-6.0/s @ 100%, max_cost=10.0 -> <= -1.2/step)
+    # prevents critic value shock or refusal-to-stand while firmly suppressing >2.7kW / >38A spikes.
+    p_slope = 3.0 if is_v11 else 6.0
+    p_tail = 1.0 if is_v11 else 1.5
+    p_max_cost = 10.0 if is_v11 else 40.0
     rewards["total_power_limit_margin"] = RewardTermCfg(
       func=mdp.TotalPowerLimitMargin,
-      weight=-4.0,
+      weight=-1.5 if is_v11 else -4.0,
       params={
         "action_name": "joint_pos",
         "soft_ratio": 0.90,
         "barrier_mode": "two_stage",
+        "over_limit_slope": p_slope,
+        "tail_slope": p_tail,
+        "max_cost": p_max_cost,
       },
     )
     rewards["total_power_50ms_margin"] = RewardTermCfg(
       func=mdp.TotalPower50msMargin,
-      weight=-4.0,
+      weight=-2.0 if is_v11 else -4.0,
       params={
         "action_name": "joint_pos",
         "soft_ratio": 0.90,
         "barrier_mode": "two_stage",
+        "over_limit_slope": p_slope,
+        "tail_slope": p_tail,
+        "max_cost": p_max_cost,
       },
     )
+    if effective_branch_limits is not None:
+      rewards["branch_power_limit_margin"] = RewardTermCfg(
+        func=mdp.PerBranchPowerLimitMargin,
+        weight=-1.0 if is_v11 else -3.0,
+        params={
+          "action_name": "joint_pos",
+          "soft_ratio": 0.85,
+          "barrier_mode": "two_stage",
+          "over_limit_slope": p_slope,
+          "tail_slope": p_tail,
+          "max_cost": p_max_cost,
+        },
+      )
+      rewards["branch_power_50ms_margin"] = RewardTermCfg(
+        func=mdp.PerBranchPower50msMargin,
+        weight=-1.5 if is_v11 else -3.0,
+        params={
+          "action_name": "joint_pos",
+          "soft_ratio": 0.85,
+          "barrier_mode": "two_stage",
+          "over_limit_slope": p_slope,
+          "tail_slope": p_tail,
+          "max_cost": p_max_cost,
+        },
+      )
 
   terminations: dict[str, TerminationTermCfg] = {
     "time_out": TerminationTermCfg(func=mdp.time_out_bfm, time_out=True),
@@ -592,9 +670,9 @@ def make_tiangong3_scalebfm_env_cfg(
       entities={
         "robot": get_tiangong3_bfm_robot_cfg(
           use_capsule_collision=use_capsule_collision,
-          hardware_waist_effort=is_v8 or (power_limit_w is not None),
-          effort_limit_scale=float(power_torque_ratio)
-          if power_limit_w is not None
+          hardware_waist_effort=is_v8 or (effective_power_limit_w is not None),
+          effort_limit_scale=effective_power_torque_ratio
+          if effective_power_limit_w is not None
           else 1.0,
           waist_pd_preset="v10_damped" if is_v10 else "default",
         )

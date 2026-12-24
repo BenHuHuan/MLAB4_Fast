@@ -288,7 +288,7 @@ class EntityData:
     self,
     force: torch.Tensor | None,
     torque: torch.Tensor | None,
-    body_ids: Sequence[int] | slice | None = None,
+    body_ids: torch.Tensor | Sequence[int] | slice | None = None,
     env_ids: torch.Tensor | slice | None = None,
   ) -> None:
     body_sel = self._subselect(self.indexing.body_sel, self.indexing.body_ids, body_ids)

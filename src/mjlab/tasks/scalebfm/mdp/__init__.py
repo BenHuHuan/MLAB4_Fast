@@ -64,6 +64,12 @@ from .observations import (
   target_body_vel_future_rel_to_robot_base_manual as target_body_vel_future_rel_to_robot_base_manual,
 )
 from .power_limit import (
+  PerBranchPower50msMargin as PerBranchPower50msMargin,
+)
+from .power_limit import (
+  PerBranchPowerLimitMargin as PerBranchPowerLimitMargin,
+)
+from .power_limit import (
   PowerLimitedJointPositionAction as PowerLimitedJointPositionAction,
 )
 from .power_limit import (
@@ -83,6 +89,9 @@ from .power_limit import (
 )
 from .power_limit import (
   compute_power_barrier_cost as compute_power_barrier_cost,
+)
+from .power_limit import (
+  estimate_branch_electrical_power_torch as estimate_branch_electrical_power_torch,
 )
 from .power_limit import (
   estimate_total_electrical_power_numpy as estimate_total_electrical_power_numpy,

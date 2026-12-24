@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import os
 import sys
 from pathlib import Path
 from typing import Literal
@@ -19,12 +20,18 @@ from mjlab.tasks.scalebfm.assets.tiangong3_bfm import (
   TIANGONG3_29DOF_HW_EFFORT_LIMITS,
   TIANGONG3_29DOF_JOINT_NAMES,
   TIANGONG3_29DOF_POWER_CT_SCALE,
+  TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A,
+  TIANGONG3_POWER_BRANCH_GROUPS,
+  TIANGONG3_POWER_BUS_VOLT_MIN_NOMINAL,
   TIANGONG3_POWER_EFFICIENCY,
   TIANGONG3_POWER_IDLE_W,
   TIANGONG3_POWER_PEAK_W,
   TIANGONG3_POWER_TORQUE_RATIO,
   TIANGONG3_POWER_WINDING_R_DR_RANGE,
   TIANGONG3_POWER_WINDING_R_NOMINAL,
+  TIANGONG3_V11_POWER_TORQUE_RATIO,
+  TIANGONG3_V11_WINDING_R_DR_RANGE,
+  TIANGONG3_V11_WINDING_R_NOMINAL,
   get_tiangong3_bfm_robot_cfg,
 )
 from mjlab.tasks.scalebfm.config.tiangong3_29dof import make_tiangong3_scalebfm_env_cfg
@@ -35,11 +42,14 @@ from mjlab.tasks.scalebfm.mdp.power_limit import (
   PowerPeakAlarmMonitor,
   clamp_pd_target_by_total_power_torch,
   compute_power_barrier_cost,
+  estimate_branch_electrical_power_torch,
 )
 from mjlab.tasks.scalebfm.rl.runner import ScaleBfmRunner
 from mjlab.tasks.scalebfm.rl.zero_sync_bfm_ppo import ZeroSyncBfmPpoCfg
 
+_ENV_XML = os.environ.get("TIANGONG3_BFM_XML")
 _FALLBACK_XML_CANDIDATES = (
+  *([Path(_ENV_XML)] if _ENV_XML else []),
   Path("/media/huan/本地磁盘/Xrobot3-scalebfm/assets/model29/sdk_a_scene.xml"),
   Path("/media/huan/本地磁盘/Xrobot3/assets/model29/sdk_a_scene.xml"),
   Path(
@@ -399,5 +409,173 @@ def test_power_limit_env_cuda_graph_dr_and_ppo_step(
     assert np.isfinite(stats["loss/value"])
     assert np.isfinite(stats["loss/surrogate"])
     assert (tmp_path / "logs" / "model_2.pt").exists()
+  finally:
+    env.close()
+
+
+def test_v11_power_safe_preset_and_per_branch_projection() -> None:
+  """Verify v11_power_safe config wiring, full-tilt dumbbell payload, and single-leg branch clamp."""
+  cfg = make_tiangong3_scalebfm_env_cfg(num_envs=16, preset="v11_power_safe")
+  act_cfg = cfg.actions["joint_pos"]
+  assert isinstance(act_cfg, PowerLimitedJointPositionActionCfg)
+  assert act_cfg.peak_power_w == TIANGONG3_POWER_PEAK_W
+  assert act_cfg.winding_resistance_ohm == TIANGONG3_V11_WINDING_R_NOMINAL
+  assert act_cfg.torque_limit_ratio == TIANGONG3_V11_POWER_TORQUE_RATIO
+  assert act_cfg.branch_current_limits_a == TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A
+  assert cfg.events["hardware_safety_power_dr"].params["winding_r_range"] == (
+    TIANGONG3_V11_WINDING_R_DR_RANGE
+  )
+  assert cfg.events["heft_ee_payload"].params["tilt_gate_deg_range"] == (68.0, 82.0)
+  assert cfg.events["torso_payload"].params["ranges"] == (0.0, 6.0)
+  assert cfg.events["hand_mass"].params["ranges"] == (0.0, 1.0)
+  assert cfg.events["effort_derating"].params["effort_limit_range"] == (0.85, 1.00)
+  assert cfg.events["pd_gains"].params["kp_range"] == (0.55, 1.20)
+  assert cfg.rewards["total_power_limit_margin"].weight == -1.5
+  assert cfg.rewards["total_power_50ms_margin"].weight == -2.0
+  assert cfg.rewards["branch_power_limit_margin"].weight == -1.0
+  assert cfg.rewards["branch_power_50ms_margin"].weight == -1.5
+  assert cfg.rewards["total_power_50ms_margin"].params["max_cost"] == 10.0
+  # Verify damped v10 waist PD & all v10 rewards are preserved (zero catastrophic forgetting).
+  assert "waist_joint_tracking" in cfg.rewards
+  assert "waist_smoothness" in cfg.rewards
+  assert "bimanual_pinch_consistency" in cfg.rewards
+
+  # Pure-CPU analytical test:
+  # - Row 0: unsaturated calm stance -> bit-for-bit untouched.
+  # - Row 1: right-knee spike (< 2,700 W total, > 38 A RL) -> scales ONLY right leg, leaves left leg untouched!
+  # - Row 2: left-arm spike (> 18 A LA, < 2,700 W total) -> scales ONLY left arm, NEVER cuts leg support!
+  d = 29
+  kp = torch.full((1, d), 300.0, dtype=torch.float32)
+  kd = torch.full((1, d), 15.0, dtype=torch.float32)
+  ct = torch.tensor(TIANGONG3_29DOF_POWER_CT_SCALE, dtype=torch.float32).unsqueeze(0)
+  q_meas = torch.zeros((3, d), dtype=torch.float32)
+  dq = torch.zeros((3, d), dtype=torch.float32)
+  q_des = torch.zeros((3, d), dtype=torch.float32)
+  q_des[0, :] = 0.01
+  # Row 1: left leg holds 60 Nm steady, right knee bursts tau_raw = 300*1.10 - 15*7 = 225 Nm @ 7 rad/s (~48.9 A RL).
+  q_des[1, 3] = 0.20  # left knee 60 Nm
+  q_des[1, 9] = 1.10  # right knee 225 Nm (after -kd*dq = -105 Nm)
+  dq[1, 9] = 7.0
+  # Row 2: left leg holds 90 Nm steady, left arm elbow bursts tau_raw = 300*0.70 - 15*6 = 120 Nm @ 6 rad/s (~24 A LA > 18 A).
+  q_des[2, 3] = 0.30  # left knee 90 Nm
+  q_des[2, 18] = 0.70  # elbow_pitch_l 120 Nm (after -kd*dq = -90 Nm)
+  dq[2, 18] = 6.0
+
+  bnames = tuple(TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A.keys())
+  mask_rows = []
+  cap_vals = []
+  for bn in bnames:
+    row = [
+      1.0 if jn in TIANGONG3_POWER_BRANCH_GROUPS[bn] else 0.0
+      for jn in TIANGONG3_29DOF_JOINT_NAMES
+    ]
+    mask_rows.append(row)
+    cap_vals.append(
+      TIANGONG3_POWER_BRANCH_CURRENT_LIMITS_A[bn] * TIANGONG3_POWER_BUS_VOLT_MIN_NOMINAL
+    )
+  br_mask = torch.tensor(mask_rows, dtype=torch.float32)
+  br_caps = torch.tensor(cap_vals, dtype=torch.float32).unsqueeze(0)
+
+  q_safe, alpha, p_bef, p_aft = clamp_pd_target_by_total_power_torch(
+    q_des,
+    q_meas,
+    dq,
+    kp,
+    kd,
+    ct,
+    TIANGONG3_V11_WINDING_R_NOMINAL,
+    TIANGONG3_POWER_PEAK_W,
+    branch_mask=br_mask,
+    branch_peak_power_w=br_caps,
+  )
+  # Row 0 untouched bit-for-bit
+  assert float(alpha[0].item()) == 1.0
+  assert torch.equal(q_safe[0], q_des[0])
+  # Row 1: RL clamped <= 38 A, while LL (joint 3) stays untouched!
+  assert float(p_bef[1].item()) < TIANGONG3_POWER_PEAK_W
+  assert 0.5 < float(alpha[1].item()) < 0.90
+  assert torch.isclose(q_safe[1, 3], q_des[1, 3], atol=1e-6)
+  tau_safe_1 = kp * (q_safe[1:2] - q_meas[1:2]) - kd * dq[1:2]
+  p_br_after_1, _, _ = estimate_branch_electrical_power_torch(
+    tau_safe_1, dq[1:2], ct, TIANGONG3_V11_WINDING_R_NOMINAL, br_mask
+  )
+  assert float((p_br_after_1 / br_caps).max().item()) <= 1.0 + 1e-4
+  assert float(p_aft[1].item()) < float(p_bef[1].item())
+  # Row 2: LA clamped <= 18 A, while leg support (joint 3) is 100% isolated & untouched!
+  assert float(alpha[2].item()) < 0.90
+  assert torch.isclose(q_safe[2, 3], q_des[2, 3], atol=1e-6)
+  tau_safe_2 = kp * (q_safe[2:3] - q_meas[2:3]) - kd * dq[2:3]
+  p_br_after_2, _, _ = estimate_branch_electrical_power_torch(
+    tau_safe_2, dq[2:3], ct, TIANGONG3_V11_WINDING_R_NOMINAL, br_mask
+  )
+  assert float((p_br_after_2 / br_caps).max().item()) <= 1.0 + 1e-4
+
+
+@pytest.mark.skipif(
+  not (torch.cuda.is_available() and _FALLBACK_XML.exists()),
+  reason="Requires CUDA and Tiangong 3 XML",
+)
+def test_v11_power_safe_cuda_graph_and_ppo_step(tmp_path: Path, monkeypatch) -> None:
+  """Verify v11_power_safe (with full-tilt heft_ee_payload + 5-branch 50 ms buffers) captures EnvFullStepGraph."""
+  import mjlab.tasks.scalebfm.assets.tiangong3_bfm as tg3_mod
+
+  monkeypatch.setattr(tg3_mod, "TIANGONG3_29DOF_XML", _FALLBACK_XML)
+  raw_dir = tmp_path / "raw_v11"
+  raw_dir.mkdir()
+  t = np.linspace(0.0, 2.0, 101, dtype=np.float32)
+  root_pos = np.zeros((101, 3), dtype=np.float32)
+  root_pos[:, 0] = 0.2 * t
+  root_pos[:, 2] = 0.99916
+  root_quat = np.zeros((101, 4), dtype=np.float32)
+  root_quat[:, 0] = 1.0
+  jpos = np.zeros((101, 29), dtype=np.float32)
+  jpos[:, 15] = 0.3 * np.sin(2.0 * np.pi * t)
+  p = raw_dir / "clip_0.npz"
+  np.savez(
+    p,
+    fps=np.array(50.0),
+    joint_names=np.array(TIANGONG3_29DOF_JOINT_NAMES),
+    root_pos_w=root_pos,
+    root_quat_w=root_quat,
+    joint_pos=jpos,
+  )
+  bank_dir = tmp_path / "bank_v11"
+  pack_npz_list_to_memmap([p], bank_dir, xml_path=_FALLBACK_XML, workers=1)
+  cfg = make_tiangong3_scalebfm_env_cfg(
+    train_bank_dir=str(bank_dir),
+    test_bank_dir=str(bank_dir),
+    num_envs=32,
+    use_capsule_collision=True,
+    preset="v11_power_safe",
+  )
+  env = ManagerBasedRlEnv(cfg=cfg, device="cuda:0")
+  try:
+    ok_graph, reason = EnvFullStepGraph.is_supported(env)
+    assert ok_graph, f"v11_power_safe broke EnvFullStepGraph compatibility: {reason}"
+    env.reset()
+    act = env.action_manager.get_term("joint_pos")
+    assert isinstance(act, PowerLimitedJointPositionAction)
+    assert act.substep_branch_ratio.shape == (32, 5, 4)
+    assert act.branch_substep_tail.shape[0:2] == (32, 5)
+    runner = ScaleBfmRunner(
+      env,
+      log_dir=tmp_path / "logs_v11",
+      model_size="m",
+      num_steps_per_env=8,
+      max_iterations=2,
+      save_interval=2,
+      eval_interval=2,
+      use_wandb=False,
+      ppo_cfg=ZeroSyncBfmPpoCfg(
+        num_learning_epochs=1,
+        num_mini_batches=4,
+        use_compile=False,
+        use_clipped_value_loss=False,
+      ),
+    )
+    stats = runner.learn(num_iterations=2)
+    assert np.isfinite(stats["loss/value"])
+    assert np.isfinite(stats["loss/surrogate"])
+    assert (tmp_path / "logs_v11" / "model_2.pt").exists()
   finally:
     env.close()
